@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en" data-standalone>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Splat viewer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+  body { margin: 0; overflow: hidden; background: #1b2026; color: #eef1f4; font: 16px/1.4 system-ui, sans-serif; }
+  canvas { display: block; }
+  #panel { position: fixed; left: 16px; top: 16px; max-width: 340px; padding: 12px 16px; background: #1b2026e0; border-radius: 8px; }
+  #panel a { color: #9fd0ff; margin-right: 12px; }
+  #panel button { margin: 8px 6px 0 0; padding: 8px 12px; border: 1px solid #5b6875; border-radius: 6px; background: #2b333c; color: inherit; font: inherit; }
+  #status { min-height: 1.4em; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "./lib/three.module.min.js",
+  "three/addons/": "./lib/",
+  "@sparkjsdev/spark": "./lib/spark.module.min.js"
+} }
+</script>
+</head>
+<body>
+<div id="panel">
+  <div id="scenes"></div>
+  <button id="add">Add a scene</button>
+  <input id="file" type="file" hidden>
+  <div id="status">Loading…</div>
+  <div id="vr"></div>
+  <div id="offline"></div>
+  <div id="fps"></div>
+  <div id="buttons" hidden>
+    <button id="b-seat">Seat</button>
+    <button id="b-evening">Day</button>
+    <button id="b-quality">Immersive quality</button>
+    <button id="b-sound">Sound on</button>
+  </div>
+</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
