@@ -80,6 +80,7 @@ export async function openSaved(name) {
     splat: { fileBytes: new Uint8Array(await files.get(info.splat).arrayBuffer()), fileName: info.splat },
     placement: info.placement,
     settings: info.settings ?? {},
+    credit: info.credit,
     sound: async (file) => files.get(`sounds/${file}.ogg`)?.arrayBuffer(),
   };
 }

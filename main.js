@@ -186,6 +186,17 @@ function showScenes(server, saved) {
   document.getElementById("scenes").replaceChildren(...server.map(link), ...rows);
 }
 
+// Downloaded scenes name their creator; most licences require it.
+function showCredit({ title, creator, source, licence } = {}) {
+  const el = document.getElementById("credit");
+  el.textContent = [title && `"${title}"`, creator && `by ${creator}`, licence && `(${licence})`].filter(Boolean).join(" ");
+  if (!/^https?:\/\//.test(source ?? "")) return;
+  const a = document.createElement("a");
+  a.href = source;
+  a.textContent = "source";
+  el.append(" ", a);
+}
+
 const picker = document.getElementById("file");
 document.getElementById("add").addEventListener("click", () => picker.click());
 picker.addEventListener("change", async () => {
@@ -215,6 +226,7 @@ async function start() {
   if (!scenes.includes(name)) throw new Error(`Scene "${name}" isn't here. Choose another, or add its file.`);
   statusEl.textContent = `Loading ${name}…`;
   const source = await (server.includes(name) ? openFromServer(name) : openSaved(name));
+  showCredit(source.credit);
   const mesh = new SplatMesh({
     ...source.splat,
     onProgress: (e) => {
