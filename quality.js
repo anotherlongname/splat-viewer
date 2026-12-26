@@ -7,8 +7,7 @@ const HOLD_DISTANCE = 0.05; // metres the head can move in background mode befor
 const SETTLE_TIME = 2000; // ms of normal updates after a change, so it fully takes effect
 
 export class Quality {
-  constructor(spark, { stdDev, background }) {
-    this.spark = spark;
+  constructor({ stdDev, background }) {
     this.full = { stdDev, viewScale: 1, splats: 0 }; // splats 0 = all of them
     this.light = background;
     this.background = false; // chosen by hand
@@ -21,23 +20,48 @@ export class Quality {
 
   get active() { return this.background || this.windowOpen ? this.light : this.full; }
 
-  // Merges splats into larger ones, on a worker, so fewer can be drawn without holes.
-  // Spark would normally re-pick them whenever the head moves, which shows as flicker.
-  // Instead they are picked once, evenly all round from the middle of the scene, and kept.
-  async prepare(mesh, eye) {
+  // Start on a new scene, which has its own SparkRenderer. Merges splats into larger ones, on a
+  // worker, so fewer can be drawn without holes. The mesh needn't be in the scene yet.
+  use(spark, mesh) {
+    this.spark = spark;
     this.mesh = mesh;
+    this.lodReady = false;
     mesh.enableLod = false;
-    await mesh.createLodSplats();
-    const { spark } = this;
+    this.apply();
+    this.merging = mesh.createLodSplats();
+    this.merging.catch(() => {}); // reported by whoever waits for it
+    return this.merging;
+  }
+
+  // Spark would normally re-pick the merged splats whenever the head moves, which shows as
+  // flicker. Instead they are picked once, evenly all round from the middle of the scene, and
+  // kept. The mesh must be in the scene. Gives false if the scene was let go meanwhile.
+  async pick(eye) {
+    const { spark, mesh } = this;
+    await this.merging;
+    if (this.mesh !== mesh) return false;
     spark.lodPosOverride = eye;
     spark.lodQuatOverride = new THREE.Quaternion();
     spark.coneFoveate = spark.behindFoveate = 1;
     spark.lodSplatCount = this.light.splats;
     mesh.enableLod = true;
-    while (!spark.lodInstances.has(mesh)) await new Promise((done) => setTimeout(done, 50));
+    while (!spark.lodInstances.has(mesh)) {
+      await new Promise((done) => setTimeout(done, 50));
+      if (this.mesh !== mesh) return false;
+    }
     spark.enableDriveLod = false;
     this.lodReady = true;
     this.apply();
+    return true;
+  }
+
+  // Let go of the scene. Waits for a merge that is still running: it can't be stopped, and
+  // loading the next scene beside it would need the memory of both.
+  async release() {
+    const { merging } = this;
+    this.lodReady = false;
+    this.spark = this.mesh = this.merging = undefined;
+    await merging?.catch(() => {});
   }
 
   setBackground(on) { this.background = on; this.apply(); }
@@ -53,7 +77,7 @@ export class Quality {
   apply() {
     const q = this.current = this.active;
     this.settled = performance.now() + SETTLE_TIME;
-    this.spark.maxStdDev = q.stdDev;
+    if (this.spark) this.spark.maxStdDev = q.stdDev;
     if (this.lodReady) this.mesh.enableLod = q.splats > 0;
   }
 
@@ -63,6 +87,7 @@ export class Quality {
   // Call before each render. `changing` is true while the scene itself is changing.
   hold(camera, changing) {
     const { spark } = this;
+    if (!spark) return;
     spark.autoUpdate = this.current !== this.light || !this.lodReady || changing
       || performance.now() < this.settled
       || camera.getWorldPosition(this.head).distanceTo(spark.sortedCenter) > HOLD_DISTANCE;

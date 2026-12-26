@@ -1,7 +1,13 @@
 // Where scenes come from: the PC server's folder, or scene files saved in this browser.
 // A scene file is a zip made by scripts/pack_scene.py. It never leaves the device.
 const STORE = "splat-viewer-scenes";
-const keyFor = (name) => new URL(`./saved/${encodeURIComponent(name)}`, location.href.split(/[?#]/)[0]).href;
+// Pictures and facts about the scenes, kept apart so that STORE holds nothing but scene files.
+// Losing this store loses no scene: everything in it can be made again.
+const EXTRAS = "splat-viewer-extras";
+const address = (path) => new URL(path, location.href.split(/[?#]/)[0]).href;
+const keyFor = (name) => address(`./saved/${encodeURIComponent(name)}`);
+const extraKey = (kind, entry) => address(`./${kind}/${entry.saved ? "saved" : "server"}/${encodeURIComponent(entry.name)}`);
+const canSave = "caches" in globalThis;
 
 // Read a zip's file list. Entries are stored uncompressed, so each is a slice of the file.
 async function unzip(blob) {
@@ -30,6 +36,18 @@ async function unzip(blob) {
   return files;
 }
 
+const numbers = (list, n) => Array.isArray(list) && list.length === n && list.every(Number.isFinite);
+
+// Checked before the open scene is given up, because a bad seat would only fail much later.
+function check(placement, settings) {
+  const p = placement;
+  if ((p && !(numbers(p.quaternion, 4) && numbers(p.position, 3) && Number.isFinite(p.scale) && p.scale > 0))
+    || !(settings.seats ?? []).every((s) => numbers(s?.position, 3) && Number.isFinite(s.facing))
+    || !(settings.lamps ?? []).every((l) => numbers(l?.position, 3) && numbers(l.color, 3))) {
+    throw new Error("That scene file is damaged.");
+  }
+}
+
 async function readScene(blob) {
   const files = await unzip(blob);
   if (!files.has("scene.json")) throw new Error("That zip isn't a scene file.");
@@ -42,42 +60,148 @@ async function readScene(blob) {
 
 const json = async (url) => { const r = await fetch(url); return r.ok ? r.json() : null; };
 
-// Scenes in viewer/scenes. The hosted viewer has none.
-export async function serverScenes() {
-  if (document.documentElement.hasAttribute("data-standalone")) return [];
-  return (await json("./scenes.json")) ?? [];
+// The first bytes of a stream, which are enough for a splat file's header.
+async function firstBytes(stream, wanted) {
+  const reader = stream.getReader();
+  const parts = [];
+  let size = 0;
+  while (size < wanted) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    size += value.length;
+  }
+  reader.cancel().catch(() => {});
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
 }
 
-export async function savedScenes() {
-  if (!("caches" in globalThis)) return [];
-  const store = await caches.open(STORE);
-  return (await store.keys()).map((r) => decodeURIComponent(r.url.split("/").pop())).sort();
+// How many splats a file holds, without loading it. Null if the header doesn't say.
+async function countSplats(stream) {
+  try {
+    let head = await firstBytes(stream, 4096);
+    if (head[0] === 0x1f && head[1] === 0x8b) {
+      head = await firstBytes(new Blob([head]).stream().pipeThrough(new DecompressionStream("gzip")), 16);
+    }
+    const view = new DataView(head.buffer);
+    if (view.getUint32(0, true) === 0x5053474e) return view.getUint32(8, true); // SPZ
+    return Number(/^ply\s[^]*?element vertex (\d+)/.exec(new TextDecoder().decode(head))?.[1]) || null;
+  } catch {
+    return null;
+  }
+}
+
+// An entry is one scene in the list: { name, saved, bytes, splats, credit, picture }. Everything
+// after `saved` is filled in later and may stay missing.
+export async function listScenes() {
+  const standalone = document.documentElement.hasAttribute("data-standalone"); // it has no scenes folder
+  const server = (standalone ? null : await json("./scenes.json").catch(() => null)) ?? [];
+  const saved = canSave
+    ? (await (await caches.open(STORE)).keys()).map((r) => decodeURIComponent(r.url.split("/").pop())).sort() : [];
+  return [...server.map((name) => ({ name, saved: false })), ...saved.map((name) => ({ name, saved: true }))];
+}
+
+// Fill in an entry's facts and picture. A scene saved by an older viewer is read once here,
+// unless `quick`. Gives whether it was filled in.
+export async function describe(entry, quick = false) {
+  const extras = canSave ? await caches.open(EXTRAS) : null;
+  if (entry.saved) {
+    const known = await extras.match(extraKey("facts", entry));
+    if (known) Object.assign(entry, await known.json());
+    else if (quick) return false;
+    else await learn(entry, await savedFile(entry.name));
+  } else {
+    if (quick) return false;
+    const r = await fetch(`./scenes/${encodeURIComponent(entry.name)}.ply`);
+    if (r.ok) {
+      entry.bytes = Number(r.headers.get("Content-Length")) || null;
+      entry.splats = await countSplats(r.body);
+    }
+  }
+  const picture = await extras?.match(extraKey("picture", entry));
+  // A picture of an earlier version of the scene is no use.
+  if (picture && picture.headers.get("X-Scene-Bytes") === String(entry.bytes)) entry.picture = await picture.blob();
+  return true;
+}
+
+async function learn(entry, blob, scene) {
+  const { info, files } = scene ?? await readScene(blob);
+  const facts = { bytes: blob.size, splats: await countSplats(files.get(info.splat).stream()), credit: info.credit };
+  Object.assign(entry, facts);
+  const extras = await caches.open(EXTRAS);
+  await extras.put(extraKey("facts", entry), new Response(JSON.stringify(facts)));
+  const picture = files.get(info.picture);
+  if (picture) await savePicture(entry, picture);
+}
+
+export async function savePicture(entry, picture) {
+  entry.picture = picture;
+  if (!canSave) return;
+  await (await caches.open(EXTRAS)).put(extraKey("picture", entry), new Response(picture, {
+    headers: { "Content-Type": "image/jpeg", "X-Scene-Bytes": String(entry.bytes) },
+  }));
+}
+
+async function forgetExtras(entry) {
+  const extras = await caches.open(EXTRAS);
+  await Promise.all(["facts", "picture"].map((kind) => extras.delete(extraKey(kind, entry))));
 }
 
 export async function saveScene(file) {
-  if (!("caches" in globalThis)) throw new Error("This browser can't save scenes on this address.");
-  const { info } = await readScene(file);
+  if (!canSave) throw new Error("This browser can't save scenes on this address.");
+  const scene = await readScene(file);
+  check(scene.info.placement, scene.info.settings ?? {});
   // Ask the browser not to clear the scene when space runs low. It may refuse.
   await navigator.storage?.persist?.();
   try {
-    await (await caches.open(STORE)).put(keyFor(info.name), new Response(file));
+    await (await caches.open(STORE)).put(keyFor(scene.info.name), new Response(file));
   } catch (e) {
     throw e.name === "QuotaExceededError" ? new Error("There isn't enough free space to save that scene.") : e;
   }
-  return info.name;
+  const entry = { name: scene.info.name, saved: true };
+  // The scene itself is safe by now, so trouble here must not look like a failed save.
+  try {
+    await forgetExtras(entry);
+    await learn(entry, file, scene);
+  } catch (e) { console.warn("scene facts", e); }
+  return entry.name;
 }
 
 export async function removeScene(name) {
   await (await caches.open(STORE)).delete(keyFor(name));
+  await forgetExtras({ name, saved: true });
+  try { localStorage.removeItem(memoryKey(name)); } catch { /* nothing was remembered */ }
 }
 
-// Both kinds give the same thing: what SplatMesh should load, and the scene's extras.
-export async function openSaved(name) {
+async function savedFile(name) {
   const found = await (await caches.open(STORE)).match(keyFor(name));
   if (!found) throw new Error(`Scene "${name}" isn't saved here.`);
-  const { info, files } = await readScene(await found.blob());
+  return found.blob();
+}
+
+async function readAll(blob, onProgress) {
+  const bytes = new Uint8Array(blob.size);
+  const reader = blob.stream().getReader();
+  for (let at = 0; ;) {
+    const { done, value } = await reader.read();
+    if (done) return bytes;
+    bytes.set(value, at);
+    at += value.length;
+    onProgress(at / blob.size);
+  }
+}
+
+// Both kinds give the same thing: the scene's extras, and `splat`, which gets what SplatMesh
+// should load. The splats aren't read until then, so the old scene can be freed first.
+export async function openScene(entry) {
+  const source = await (entry.saved ? openSaved(entry) : openFromServer(entry));
+  check(source.placement, source.settings);
+  return source;
+}
+
+async function openSaved(entry) {
+  const { info, files } = await readScene(await savedFile(entry.name));
   return {
-    splat: { fileBytes: new Uint8Array(await files.get(info.splat).arrayBuffer()), fileName: info.splat },
+    splat: async (onProgress) => ({ fileBytes: await readAll(files.get(info.splat), onProgress), fileName: info.splat }),
     placement: info.placement,
     settings: info.settings ?? {},
     credit: info.credit,
@@ -85,13 +209,16 @@ export async function openSaved(name) {
   };
 }
 
-export async function openFromServer(name) {
+async function openFromServer({ name }) {
   const path = `./scenes/${encodeURIComponent(name)}`;
   // Versions of one scene (yard_quest, yard_pc) share yard.settings.json.
   const shared = `./scenes/${encodeURIComponent(name.replace(/_(quest|pc)$/, ""))}.settings.json`;
   const [placement, settings] = await Promise.all([json(`${path}.json`), json(shared)]);
   return {
-    splat: { url: `${path}.ply` },
+    splat: async (onProgress) => ({
+      url: `${path}.ply`,
+      onProgress: (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); },
+    }),
     placement,
     settings: settings ?? {},
     sound: async (file) => {
@@ -99,4 +226,18 @@ export async function openFromServer(name) {
       return r.ok ? r.arrayBuffer() : undefined;
     },
   };
+}
+
+// Each scene's last seat, light and sound: { seat: { index, name }, evening, sound }. Only what
+// was changed by hand is kept, so an option in a link is never remembered.
+const memoryKey = (name) => `splat-viewer-scene:${name}`;
+
+export function recall(name) {
+  try { return JSON.parse(localStorage.getItem(memoryKey(name))) ?? {}; } catch { return {}; }
+}
+
+export function remember(name, change) {
+  try {
+    localStorage.setItem(memoryKey(name), JSON.stringify({ ...recall(name), ...change }));
+  } catch (e) { console.warn("scene settings", e); }
 }

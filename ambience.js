@@ -42,6 +42,14 @@ export class Ambience {
     this.apply();
   }
 
+  // Take the lamps out of the scene, and let go of the splats.
+  close() {
+    for (const { edit } of this.lamps) this.scene.remove(edit);
+    this.lamps = [];
+    this.mesh = undefined;
+    this.level = this.target;
+  }
+
   apply() {
     const k = THREE.MathUtils.smoothstep(this.level, 0, 1);
     this.mesh.recolor = DAY.tint.clone().lerp(EVENING.tint, k);
@@ -56,14 +64,34 @@ export class Ambience {
 }
 
 export class Sound {
-  constructor(names = {}, read) {
-    this.names = names; // { day, evening } -> sound name
-    this.read = read; // gives the file's bytes for a sound name
+  constructor() {
+    this.names = {};
     this.on = true;
     this.mode = "day";
     this.volume = 0.5;
     this.tracks = {};
     this.failed = false;
+  }
+
+  // Change to another scene's sounds. One AudioContext serves them all, because a new one
+  // could need another click before it plays.
+  use(names = {}, read) {
+    this.names = names; // { day, evening } -> sound name
+    this.read = read; // gives the file's bytes for a sound name
+    this.failed = false;
+    this.refresh();
+  }
+
+  // Decoded sound is large (about 70 MB for three minutes), so it must go with its scene.
+  release() {
+    for (const { gain, source } of Object.values(this.tracks)) {
+      source?.stop();
+      source?.disconnect();
+      gain.disconnect();
+    }
+    this.tracks = {};
+    this.names = {};
+    this.read = undefined;
   }
 
   // Browsers only allow sound after a click, so this is called from one.
@@ -78,10 +106,14 @@ export class Sound {
     track.gain.gain.value = 0;
     track.gain.connect(this.ctx.destination);
     this.tracks[mode] = track;
+    const gone = () => this.tracks[mode] !== track; // the scene changed while this was loading
     const file = await this.read(this.names[mode]);
+    if (gone()) return;
     if (!file) { this.failed = true; return; }
-    const source = this.ctx.createBufferSource();
-    source.buffer = await this.ctx.decodeAudioData(file);
+    const buffer = await this.ctx.decodeAudioData(file);
+    if (gone()) return;
+    const source = track.source = this.ctx.createBufferSource();
+    source.buffer = buffer;
     source.loop = true; // the files are prepared so the end runs into the start
     source.connect(track.gain);
     source.start();
@@ -98,6 +130,18 @@ export class Sound {
       track.gain.gain.setTargetAtTime(this.on && mode === this.mode ? this.volume : 0, this.ctx.currentTime, 1.2);
     }
   }
+}
+
+// Find a seat by { index, name }, by name, or by its number counting from 1.
+export function findSeat(seats, want) {
+  if (want == null) return 0;
+  if (typeof want === "object") {
+    if (seats[want.index]?.name === want.name) return want.index;
+    want = want.name; // the seats have been rearranged since
+  }
+  const named = seats.findIndex((s) => String(s.name).toLowerCase() === String(want).toLowerCase());
+  if (named >= 0) return named;
+  return seats[Number(want) - 1] ? Number(want) - 1 : 0;
 }
 
 // Move the rig so the viewer's head is over the seat, facing the right way.
@@ -118,7 +162,7 @@ export class Buttons {
     const now = [];
     for (const source of session?.inputSources ?? []) {
       if (!source.gamepad || source.hand) continue;
-      const names = source.handedness === "right" ? { 4: "A", 5: "B" } : { 4: "X", 5: "Y" };
+      const names = source.handedness === "right" ? { 1: "rightGrip", 4: "A", 5: "B" } : { 4: "X", 5: "Y" };
       for (const [index, name] of Object.entries(names)) {
         const down = source.gamepad.buttons[index]?.pressed ?? false;
         if (down && !this.held[name]) now.push(name);

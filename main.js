@@ -1,7 +1,11 @@
 import * as THREE from "three";
-import { SparkControls, SparkRenderer, SparkXr, SplatMesh } from "@sparkjsdev/spark";
-import { Ambience, Buttons, Sound, sitAt } from "./ambience.js";
-import { openFromServer, openSaved, removeScene, savedScenes, saveScene, serverScenes } from "./library.js";
+import { SparkControls, SparkRenderer, SparkXr, SplatAccumulator, SplatMesh } from "@sparkjsdev/spark";
+import { Ambience, Buttons, Sound, findSeat, sitAt } from "./ambience.js";
+import {
+  describe, listScenes, openScene, recall, remember, removeScene, savePicture, saveScene,
+} from "./library.js";
+import { Menu, facts } from "./menu.js";
+import { canTakePicture, takePicture } from "./picture.js";
 import { Quality } from "./quality.js";
 
 // Each scene's .json levels it, scales it to metres and puts the ground at y = 0.
@@ -52,11 +56,9 @@ scene.add(rig);
 
 // Smaller maxStdDev trims the faint edge of each splat, which costs the Quest most.
 const stdDev = Number(params.get("std")) || Math.sqrt(onHeadset ? 5 : 8);
-const spark = new SparkRenderer({ renderer, maxStdDev: stdDev, lodCleanupTimeoutMs: Infinity });
-scene.add(spark);
 // Tested on a Quest 3: 350,000 splats in the background tore when the head moved, at 70% and at
 // full resolution. 200,000 at full resolution was clean, with and without a window open.
-const quality = new Quality(spark, {
+const quality = new Quality({
   stdDev,
   background: { stdDev: Math.min(stdDev, 1.8), viewScale: Number(params.get("bgres")) || 1, splats: Number(params.get("bgsplats")) || 200000 },
 });
@@ -70,7 +72,13 @@ const xr = new SparkXr({
   fixedFoveation: Number(params.get("fov") ?? (onHeadset ? 1 : 0)), // 1 = coarsest edges, 0 = even
   frameBufferScaleFactor: Number(params.get("res")) || 1,
   // Left stick walks, right stick turns, left trigger and grip go up and down.
-  controllers: { moveSpeed: 1.5, rotateSpeed: 1.5, moveDirection: true },
+  controllers: {
+    moveSpeed: 1.5, rotateSpeed: 1.5, moveDirection: true,
+    // Holding the right trigger walks faster, but in the scene menu it chooses. Spark's own
+    // slow walking on the right grip is off, because the grip opens the menu.
+    getFast: (pads) => !menu.isOpen && !pads.rightIsHand && (pads.right?.buttons[0]?.pressed ?? false),
+    getSlow: () => false,
+  },
   // Support is checked once, when the page loads.
   onReady: (supported) => {
     document.getElementById("vr").textContent = supported
@@ -80,6 +88,7 @@ const xr = new SparkXr({
   onEnterXr: () => { camera.position.set(0, 0, 0); frames = 0; vrStart = performance.now(); needsSeat = true; },
   onExitXr: () => {
     quality.reset();
+    if (menu.isOpen) menu.close();
     const seconds = (performance.now() - vrStart) / 1000;
     fpsEl.textContent = `Last VR session: ${(frames / seconds).toFixed(0)} fps average`;
     camera.position.set(0, EYE_HEIGHT, 0);
@@ -93,33 +102,54 @@ let vrStart = 0;
 let lastFps = performance.now();
 let lastFrame = performance.now();
 
-let seats = [{ name: "Start", position: [0, 0, 0], facing: 0 }];
+const NO_SEATS = [{ name: "Start", position: [0, 0, 0], facing: 0 }];
+let entries = []; // every scene that can be opened
+let current = null; // the open scene: { entry, spark, mesh, generators, wantsPicture }
+let loading = null; // the entry being opened
+let said = { message: "", progress: 0 }; // about loading; shown on the page and in the menu
+let seats = NO_SEATS;
 let seat = 0;
 let needsSeat = false;
 let ambience;
-let sound = new Sound();
+const sound = new Sound();
 const buttons = new Buttons();
+const menu = new Menu(rig, {
+  getState: () => ({ entries, current: current?.entry, loading, ...said }),
+  onPick: (entry) => { if (entry === current?.entry) menu.close(); else switchTo(entry); },
+});
 
+// Changes made by hand are remembered for the scene they were made in.
 const actions = {
-  seat() { seat = (seat + 1) % seats.length; needsSeat = true; },
+  seat() {
+    if (!current) return;
+    seat = (seat + 1) % seats.length;
+    needsSeat = true;
+    remember(current.entry.name, { seat: { index: seat, name: seats[seat].name } });
+  },
   evening() {
-    if (!ambience) return;
+    if (!current) return;
     ambience.setEvening(!ambience.evening);
     sound.set(ambience.evening ? "evening" : "day");
+    remember(current.entry.name, { evening: ambience.evening });
   },
   quality() { quality.setBackground(!quality.background); },
-  sound() { sound.set(sound.mode, !sound.on); sound.unlock(); },
+  sound() {
+    if (!current) return;
+    sound.set(sound.mode, !sound.on);
+    sound.unlock();
+    remember(current.entry.name, { sound: sound.on });
+  },
 };
 const byButton = { A: "seat", B: "evening", X: "sound", Y: "quality" };
 const byKey = { KeyC: "seat", KeyN: "evening", KeyM: "sound", KeyB: "quality" };
 
-function act(name) {
-  actions[name]();
+function showButtons() {
   document.getElementById("b-seat").textContent = `Seat: ${seats[seat].name}`;
   document.getElementById("b-evening").textContent = ambience?.evening ? "Evening" : "Day";
   document.getElementById("b-quality").textContent = quality.background ? "Background quality" : "Immersive quality";
   document.getElementById("b-sound").textContent = sound.on ? "Sound on" : "Sound off";
 }
+function act(name) { actions[name](); showButtons(); }
 for (const name of Object.keys(actions)) {
   document.getElementById(`b-${name}`).addEventListener("click", () => act(name));
 }
@@ -132,12 +162,16 @@ renderer.setAnimationLoop((_time, xrFrame) => {
   ambience?.update((tick - lastFrame) / 1000);
   lastFrame = tick;
   if (renderer.xr.isPresenting) {
-    for (const b of buttons.pressed(renderer.xr.getSession())) if (byButton[b]) act(byButton[b]);
+    for (const b of buttons.pressed(renderer.xr.getSession())) {
+      if (b === "rightGrip") menu.toggle(camera);
+      else act(byButton[b]);
+    }
     // The head position is known only once the headset has reported it.
     if (needsSeat && xrFrame?.getViewerPose(renderer.xr.getReferenceSpace())) {
       if (camera.position.y !== 0) { sitAt(rig, camera, seats[seat]); needsSeat = false; }
     }
     xr.updateControllers(camera);
+    menu.update(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession());
     quality.scaleViews(xrFrame, renderer.xr.getReferenceSpace());
   } else {
     if (needsSeat) {
@@ -157,6 +191,7 @@ renderer.setAnimationLoop((_time, xrFrame) => {
   // Not renderer.xr.getCamera(): until render() runs, that still holds the head's place in the
   // room, without the seat. This one is a frame behind, which is close enough.
   quality.hold(camera, ambience?.fading);
+  if (current?.wantsPicture) makePicture(current);
   renderer.render(scene, camera);
 });
 
@@ -167,29 +202,67 @@ addEventListener("resize", () => {
   renderer.setSize(innerWidth, innerHeight);
 });
 
-function showScenes(server, saved) {
-  const link = (name) => {
-    const a = document.createElement("a");
-    const next = new URLSearchParams(params); // keep any tuning options
-    next.set("scene", name);
-    a.href = `?${next}`;
-    a.textContent = name;
-    return a;
-  };
-  const rows = saved.map((name) => {
-    const row = document.createElement("div");
-    const remove = document.createElement("button");
-    remove.textContent = "Remove";
-    remove.addEventListener("click", async () => {
-      if (!confirm(`Remove "${name}" from this browser? You can add it again from its file.`)) return;
-      await removeScene(name);
-      location.reload();
-    });
-    row.append(link(name), remove);
-    return row;
-  });
-  document.getElementById("scenes").replaceChildren(...server.map(link), ...rows);
+// Options that are about one scene, so they go no further than the scene the link opens.
+const SCENE_OPTIONS = ["seat", "light", "sound"];
+function linkTo(name) {
+  const next = new URLSearchParams(location.search); // keep any tuning options
+  for (const option of SCENE_OPTIONS) next.delete(option);
+  next.set("scene", name);
+  return `?${next}`;
 }
+
+let pictureUrls = [];
+function showScenes() {
+  pictureUrls.forEach((url) => URL.revokeObjectURL(url));
+  pictureUrls = [];
+  document.getElementById("scenes").replaceChildren(...entries.map((entry) => {
+    const { name, picture, credit } = entry;
+    const row = document.createElement("div");
+    row.className = entry === current?.entry ? "scene open" : "scene";
+    const link = document.createElement("a");
+    link.href = linkTo(name);
+    link.addEventListener("click", (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return; // open another tab as usual
+      e.preventDefault();
+      if (entry !== current?.entry) switchTo(entry);
+    });
+    const image = document.createElement(picture ? "img" : "span");
+    image.className = "picture";
+    if (picture) {
+      image.src = URL.createObjectURL(picture);
+      image.alt = "";
+      pictureUrls.push(image.src);
+    }
+    const words = document.createElement("span");
+    const title = document.createElement("b");
+    title.textContent = name;
+    words.append(title, ...[facts(entry), credit?.creator && `by ${credit.creator}`].filter(Boolean).map((line) => {
+      const small = document.createElement("small");
+      small.textContent = line;
+      return small;
+    }));
+    link.append(image, words);
+    row.append(link);
+    if (entry.saved) {
+      const remove = document.createElement("button");
+      remove.textContent = "Remove";
+      remove.setAttribute("aria-label", `Remove ${name}`);
+      remove.addEventListener("click", async () => {
+        if (!confirm(`Remove "${name}" from this browser? You can add it again from its file.`)) return;
+        await removeScene(name);
+        const next = new URLSearchParams(location.search);
+        if (next.get("scene") === name) next.delete("scene");
+        history.replaceState(null, "", `?${next}`);
+        location.reload();
+      });
+      row.append(remove);
+    }
+    return row;
+  }));
+}
+
+// The list changed, or something in it did.
+function refresh() { showScenes(); menu.changed(); }
 
 // Downloaded scenes name their creator; most licences require it.
 function showCredit({ title, creator, source, licence } = {}) {
@@ -210,34 +283,108 @@ picker.addEventListener("change", async () => {
   if (!file) return;
   statusEl.textContent = `Saving ${file.name}…`;
   try {
-    const next = new URLSearchParams(params);
-    next.set("scene", await saveScene(file));
-    location.search = next;
-    if (`?${next}` === location.search) location.reload(); // replaced the open scene
+    const name = await saveScene(file);
+    await listAgain(name);
+    const entry = entries.find((e) => e.saved && e.name === name);
+    if (!await switchTo(entry)) statusEl.textContent = said.message || `Saved ${name}.`;
   } catch (e) {
     console.error(e);
     statusEl.textContent = e.message;
   }
 });
 
-async function start() {
-  const [server, saved] = await Promise.all([serverScenes(), savedScenes()]);
-  const scenes = [...server, ...saved];
-  showScenes(server, saved);
-  if (!scenes.length) { statusEl.textContent = "No scenes yet. Add a scene file to begin."; return; }
-  const suffix = onHeadset ? "_quest" : "_pc";
-  const last = localStorage.getItem("splat-viewer-last");
-  const name = params.get("scene") ?? scenes.find((s) => s === last) ?? scenes.find((s) => s.includes(suffix)) ?? scenes[0];
-  if (!scenes.includes(name)) throw new Error(`Scene "${name}" isn't here. Choose another, or add its file.`);
-  statusEl.textContent = `Loading ${name}…`;
-  const source = await (server.includes(name) ? openFromServer(name) : openSaved(name));
-  showCredit(source.credit);
-  const mesh = new SplatMesh({
-    ...source.splat,
-    onProgress: (e) => {
-      if (e.lengthComputable) statusEl.textContent = `Loading ${name}: ${Math.round((100 * e.loaded) / e.total)}%`;
-    },
+// Entries that were listed before stay the same objects, because the open scene refers to its
+// own. What is known about `replaced` is out of date.
+async function listAgain(replaced) {
+  entries = (await listScenes()).map((e) => {
+    const old = entries.find((o) => o.name === e.name && o.saved === e.saved);
+    if (!old) return e;
+    if (old.saved && old.name === replaced) {
+      Object.assign(old, { bytes: undefined, splats: undefined, credit: undefined, picture: undefined, described: false });
+    }
+    return old;
   });
+  refresh();
+  await describeAll();
+}
+
+function say(message, progress = 0) {
+  statusEl.textContent = progress ? `${message} ${Math.round(progress * 100)}%` : message;
+  // The menu is redrawn and sent to the graphics chip each time, so only in steps of 5%.
+  const step = Math.floor(progress * 20) / 20;
+  if (message === said.message && step === said.progress) return;
+  said = { message, progress: step };
+  menu.changed();
+}
+
+// Free everything the open scene holds. Its SparkRenderer goes too: that ends its workers and
+// frees the merged splats, sort order and textures that Spark would otherwise keep.
+async function close() {
+  if (!current) return;
+  const { spark, mesh, generators } = current;
+  current = null;
+  scene.remove(mesh, spark);
+  ambience?.close(); // missing if the scene failed halfway
+  ambience = undefined;
+  sound.release();
+  const released = quality.release();
+  spark.dispose();
+  mesh.rgbaDisplaceEdits?.sdfTexture.dispose(); // made for the lamps; Spark forgets this one
+  mesh.dispose();
+  // Spark also never lets go of the shaders it writes for a scene, and they hold its picks.
+  for (const g of generators) SplatAccumulator.generatorProgram.get(g)?.prepareMaterial().dispose();
+  await released;
+}
+
+function makeSpark(splats) {
+  const spark = new SparkRenderer({ renderer, maxStdDev: stdDev, lodCleanupTimeoutMs: Infinity });
+  // Spark 2.4 makes the texture for its drawing order at the first sort. If a second sort ends
+  // before a frame has been drawn, its order is lost, and the scene shows full of holes until the
+  // head moves. That happens around a switch. A texture that is in place from the start avoids it.
+  const rows = Math.ceil(splats / 16384);
+  const order = new THREE.DataTexture(new Uint32Array(rows * 16384), 4096, rows, THREE.RGBAIntegerFormat, THREE.UnsignedIntType);
+  order.internalFormat = "RGBA32UI";
+  order.needsUpdate = true;
+  renderer.initTexture(order);
+  spark.orderingTexture = order;
+  return spark;
+}
+
+async function loadSplats(source, name) {
+  let mesh;
+  try {
+    const options = await source.splat((part) => say(`Loading ${name}…`, part));
+    mesh = new SplatMesh(options);
+    await mesh.initialized;
+    options.fileBytes = undefined; // the mesh keeps `options`, but no longer needs the file
+    if (!mesh.numSplats) throw new Error("no splats in it");
+    return mesh;
+  } catch (e) {
+    mesh?.dispose();
+    console.error("splats", e);
+    throw new Error(`The splats in "${name}" couldn't be loaded.`);
+  }
+}
+
+// Open a scene in place of the current one. If it throws and `current` is still set, the old
+// scene was never touched.
+async function open(entry, options) {
+  const { name } = entry;
+  say(`Opening ${name}…`);
+  const source = await openScene(entry);
+  await close();
+  showCredit(source.credit);
+  const mesh = await loadSplats(source, name);
+  try {
+    await show(entry, source, mesh, options);
+  } catch (e) {
+    await close();
+    throw e;
+  }
+}
+
+async function show(entry, source, mesh, { seat: wantedSeat, evening = false, sound: soundOn = true }) {
+  const { name } = entry;
   let note = "";
   if (source.placement) {
     const p = source.placement;
@@ -246,21 +393,139 @@ async function start() {
     mesh.position.fromArray(p.position);
     if (!p.measured) note = " (scale is a guess)";
   }
+  const spark = makeSpark(mesh.numSplats);
+  const generators = new Set();
+  mesh.onFrame = () => { generators.add(mesh.generator); };
+  current = { entry, spark, mesh, generators, wantsPicture: false };
   const { settings } = source;
-  if (settings.seats?.length) seats = settings.seats;
-  sound = new Sound(settings.sounds, source.sound);
+  seats = settings.seats?.length ? settings.seats : NO_SEATS;
+  seat = findSeat(seats, wantedSeat);
   ambience = new Ambience(scene, mesh, settings);
-  document.getElementById("b-seat").textContent = `Seat: ${seats[0].name}`;
-  document.getElementById("buttons").hidden = false;
-  scene.add(mesh);
-  await mesh.initialized;
-  localStorage.setItem("splat-viewer-last", name);
-  const count = mesh.splats?.getNumSplats() ?? mesh.packedSplats?.numSplats ?? 0;
-  statusEl.textContent = `${name}: ${count.toLocaleString()} splats${note}`;
-  window.viewer = { spark, renderer, scene, camera, rig, mesh, quality, sound }; // for tuning from the console
-  if (params.get("quality") === "background") act("quality");
-  await quality.prepare(mesh, new THREE.Vector3(0, EYE_HEIGHT, 0));
+  ambience.setEvening(evening, true);
+  sound.set(evening ? "evening" : "day", soundOn);
+  sound.use(settings.sounds, source.sound);
+  const merged = quality.use(spark, mesh);
+  if (quality.active === quality.light) {
+    // Showing the whole scene first is what background quality is there to avoid.
+    say(`Preparing ${name}…`);
+    await merged.catch(() => {});
+  }
+  needsSeat = true;
+  scene.add(spark, mesh);
+  entry.splats ??= mesh.numSplats;
+  say(`${name}: ${mesh.numSplats.toLocaleString()} splats${note}`);
+  const mine = current;
+  quality.pick(new THREE.Vector3(0, EYE_HEIGHT, 0)).then((picked) => { if (picked) mine.wantsPicture = true; }).catch((e) => {
+    console.error("background quality", e);
+    if (current === mine) say(`${said.message}. Background quality isn't available for it.`);
+  });
 }
+
+// The only way scenes are opened. One at a time; gives whether the scene opened.
+async function switchTo(entry, options = recall(entry.name), keepAddress = false) {
+  if (loading) return false;
+  loading = entry;
+  const before = current && {
+    entry: current.entry,
+    options: { seat: { index: seat, name: seats[seat].name }, evening: ambience.evening, sound: sound.on },
+  };
+  let opened = false;
+  try {
+    await open(entry, options);
+    opened = true;
+    try { localStorage.setItem("splat-viewer-last", entry.name); } catch { /* it opens another one next time */ }
+    // A link's options stay in the address until another scene is chosen.
+    if (!keepAddress) history.replaceState(null, "", linkTo(entry.name));
+  } catch (e) {
+    console.error(e);
+    let message = e.message;
+    if (!current && before && before.entry !== entry) {
+      try {
+        await open(before.entry, before.options);
+        message += ` Went back to ${before.entry.name}.`;
+      } catch (again) {
+        console.error(again);
+        message += ` ${before.entry.name} didn't open again either. Choose another scene.`;
+      }
+    }
+    if (!current) showCredit();
+    say(message);
+  }
+  loading = null;
+  document.getElementById("buttons").hidden = !current;
+  showButtons();
+  refresh();
+  if (opened && menu.isOpen) menu.close();
+  if (!opened && !menu.isOpen && renderer.xr.isPresenting) menu.open(camera); // to show what went wrong
+  return opened;
+}
+
+function makePicture(from) {
+  const { entry, spark, mesh } = from;
+  if (!entry.described) return; // it may have one already
+  from.wantsPicture = false;
+  if (entry.picture) return;
+  // Outside the VR frame, which is also where Spark draws to its own textures.
+  setTimeout(async () => {
+    if (current !== from) return;
+    if (needsSeat || ambience.fading || !canTakePicture(spark, mesh, seats[seat])) { from.wantsPicture = true; return; }
+    try {
+      menu.panel.visible = menu.beam.visible = false;
+      const taken = takePicture(renderer, scene, spark, seats[seat]); // draws before it first waits
+      menu.panel.visible = true;
+      await savePicture(entry, await taken);
+      refresh();
+    } catch (e) { console.warn("picture", e); } // the scene works without one
+  }, 1);
+}
+
+// `quick` leaves out scenes that would have to be read first.
+async function describeAll(quick = false) {
+  for (const entry of entries) {
+    if (entry.described) continue;
+    try {
+      entry.described = await describe(entry, quick);
+    } catch (e) {
+      console.warn(entry.name, e);
+      entry.described = true; // trying again wouldn't help
+    }
+    if (entry.described) refresh();
+  }
+}
+
+// What a link asks for wins over what the scene remembers.
+function linkOptions() {
+  const options = {};
+  if (params.has("seat")) options.seat = params.get("seat");
+  if (params.has("light")) options.evening = params.get("light") === "evening";
+  if (params.has("sound")) options.sound = params.get("sound") !== "off";
+  return options;
+}
+
+async function start() {
+  entries = await listScenes();
+  refresh();
+  if (!entries.length) { statusEl.textContent = "No scenes yet. Add a scene file to begin."; return; }
+  const suffix = onHeadset ? "_quest" : "_pc";
+  let last;
+  try { last = localStorage.getItem("splat-viewer-last"); } catch { /* storage is blocked */ }
+  const wanted = params.get("scene");
+  const entry = wanted !== null ? entries.find((e) => e.name === wanted)
+    : entries.find((e) => e.name === last) ?? entries.find((e) => e.name.includes(suffix)) ?? entries[0];
+  if (params.get("quality") === "background") act("quality");
+  await describeAll(true);
+  if (entry) await switchTo(entry, { ...recall(entry.name), ...linkOptions() }, true);
+  else say(`Scene "${wanted}" isn't here. Choose another, or add its file.`);
+  await describeAll();
+}
+
+// For tuning from the console.
+window.viewer = {
+  renderer, scene, camera, rig, quality, sound, menu,
+  get spark() { return current?.spark; },
+  get mesh() { return current?.mesh; },
+  get ambience() { return ambience; },
+};
 
 // The hosted viewer keeps a copy of itself, so it opens with no network or PC.
 async function keepOffline() {
