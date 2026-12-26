@@ -54,9 +54,11 @@ scene.add(rig);
 const stdDev = Number(params.get("std")) || Math.sqrt(onHeadset ? 5 : 8);
 const spark = new SparkRenderer({ renderer, maxStdDev: stdDev, lodCleanupTimeoutMs: Infinity });
 scene.add(spark);
+// Tested on a Quest 3: 350,000 splats in the background tore when the head moved, at 70% and at
+// full resolution. 200,000 at full resolution was clean, with and without a window open.
 const quality = new Quality(spark, {
   stdDev,
-  background: { stdDev: Math.min(stdDev, 1.8), viewScale: Number(params.get("bgres")) || 0.7, splats: Number(params.get("bgsplats")) || 350000 },
+  background: { stdDev: Math.min(stdDev, 1.8), viewScale: Number(params.get("bgres")) || 1, splats: Number(params.get("bgsplats")) || 200000 },
 });
 
 const controls = new SparkControls({ canvas: renderer.domElement });
