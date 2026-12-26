@@ -56,11 +56,21 @@ scene.add(rig);
 
 // Smaller maxStdDev trims the faint edge of each splat, which costs the Quest most.
 const stdDev = Number(params.get("std")) || Math.sqrt(onHeadset ? 5 : 8);
+// Spark fades splats thinner than a pixel, but training programs widen them instead, so grass, leaves
+// and distant trees came out faint and hazy. preBlur widens like the trainer does: 0.3 square pixels
+// at the training size is about 0.12 at the headset's. The rest still fades, against shimmer.
+// It cost no measurable time on a PC. ?detail=0 goes back to Spark's own way.
+const detail = params.get("detail") !== "0";
+// Spark also cuts off colours brighter than white, which dulls sunlit leaves and sky. ?bright=1 keeps
+// them, for about a tenth more drawing time and 22 MB. Not the default until tried on a headset.
+const bright = params.get("bright") === "1";
+const BRIGHT = { rgbMin: -0.2, rgbMax: 1.9, lnScaleMin: -12, lnScaleMax: 9, sh1Max: 1, sh2Max: 1, sh3Max: 1 };
 // Tested on a Quest 3: 350,000 splats in the background tore when the head moved, at 70% and at
 // full resolution. 200,000 at full resolution was clean, with and without a window open.
 const quality = new Quality({
   stdDev,
-  background: { stdDev: Math.min(stdDev, 1.8), viewScale: Number(params.get("bgres")) || 1, splats: Number(params.get("bgsplats")) || 200000 },
+  preBlur: detail ? 0.12 : 0,
+  background: { preBlur: 0, stdDev: Math.min(stdDev, 1.8), viewScale: Number(params.get("bgres")) || 1, splats: Number(params.get("bgsplats")) || 200000 },
 });
 
 const controls = new SparkControls({ canvas: renderer.domElement });
@@ -337,7 +347,10 @@ async function close() {
 }
 
 function makeSpark(splats) {
-  const spark = new SparkRenderer({ renderer, maxStdDev: stdDev, lodCleanupTimeoutMs: Infinity });
+  const spark = new SparkRenderer({
+    renderer, maxStdDev: stdDev, lodCleanupTimeoutMs: Infinity,
+    accumExtSplats: bright,
+  });
   // Spark 2.4 makes the texture for its drawing order at the first sort. If a second sort ends
   // before a frame has been drawn, its order is lost, and the scene shows full of holes until the
   // head moves. That happens around a switch. A texture that is in place from the start avoids it.
@@ -354,6 +367,7 @@ async function loadSplats(source, name) {
   let mesh;
   try {
     const options = await source.splat((part) => say(`Loading ${name}…`, part));
+    if (bright) options.splatEncoding = BRIGHT;
     mesh = new SplatMesh(options);
     await mesh.initialized;
     options.fileBytes = undefined; // the mesh keeps `options`, but no longer needs the file

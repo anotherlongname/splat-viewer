@@ -4,11 +4,12 @@ import * as THREE from "three";
 
 const RESTORE_DELAY = 1500; // ms; stops quick focus changes flickering the quality
 const HOLD_DISTANCE = 0.05; // metres the head can move in background mode before a re-sort
+const BLUR = 0.3; // square pixels added to each splat, as in training
 const SETTLE_TIME = 2000; // ms of normal updates after a change, so it fully takes effect
 
 export class Quality {
-  constructor({ stdDev, background }) {
-    this.full = { stdDev, viewScale: 1, splats: 0 }; // splats 0 = all of them
+  constructor({ stdDev, preBlur, background }) {
+    this.full = { stdDev, preBlur, viewScale: 1, splats: 0 }; // splats 0 = all of them
     this.light = background;
     this.background = false; // chosen by hand
     this.windowOpen = false; // a Quest menu or window has focus
@@ -77,7 +78,11 @@ export class Quality {
   apply() {
     const q = this.current = this.active;
     this.settled = performance.now() + SETTLE_TIME;
-    if (this.spark) this.spark.maxStdDev = q.stdDev;
+    if (this.spark) {
+      this.spark.maxStdDev = q.stdDev;
+      this.spark.preBlurAmount = q.preBlur;
+      this.spark.blurAmount = BLUR - q.preBlur;
+    }
     if (this.lodReady) this.mesh.enableLod = q.splats > 0;
   }
 
