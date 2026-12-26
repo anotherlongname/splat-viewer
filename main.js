@@ -152,8 +152,9 @@ renderer.setAnimationLoop((_time, xrFrame) => {
       lastFps = now;
     }
   }
-  // The same camera Spark sorts from. In VR it is one frame behind, which is close enough.
-  quality.hold(renderer.xr.isPresenting ? renderer.xr.getCamera() : camera, ambience?.fading);
+  // Not renderer.xr.getCamera(): until render() runs, that still holds the head's place in the
+  // room, without the seat. This one is a frame behind, which is close enough.
+  quality.hold(camera, ambience?.fading);
   renderer.render(scene, camera);
 });
 
