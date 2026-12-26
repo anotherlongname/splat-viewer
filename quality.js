@@ -3,6 +3,8 @@
 import * as THREE from "three";
 
 const RESTORE_DELAY = 1500; // ms; stops quick focus changes flickering the quality
+const HOLD_DISTANCE = 0.05; // metres the head can move in background mode before a re-sort
+const SETTLE_TIME = 2000; // ms of normal updates after a change, so it fully takes effect
 
 export class Quality {
   constructor(spark, { stdDev, background }) {
@@ -13,6 +15,8 @@ export class Quality {
     this.windowOpen = false; // a Quest menu or window has focus
     this.current = this.full;
     this.lodReady = false;
+    this.settled = 0; // when the last change will have taken effect
+    this.head = new THREE.Vector3();
   }
 
   get active() { return this.background || this.windowOpen ? this.light : this.full; }
@@ -48,8 +52,20 @@ export class Quality {
 
   apply() {
     const q = this.current = this.active;
+    this.settled = performance.now() + SETTLE_TIME;
     this.spark.maxStdDev = q.stdDev;
     if (this.lodReady) this.mesh.enableLod = q.splats > 0;
+  }
+
+  // Spark recalculates and re-sorts every splat whenever the head turns or moves 1 mm. That
+  // extra load lands just as the headset has to redraw flat windows for the new head position.
+  // Sorting is by distance from the head, so turning never needs it and small moves barely do.
+  // Call before each render. `changing` is true while the scene itself is changing.
+  hold(camera, changing) {
+    const { spark } = this;
+    spark.autoUpdate = this.current !== this.light || !this.lodReady || changing
+      || performance.now() < this.settled
+      || camera.getWorldPosition(this.head).distanceTo(spark.sortedCenter) > HOLD_DISTANCE;
   }
 
   // The headset applies this to the next frame. Browsers without it ignore it.

@@ -27,6 +27,7 @@ export class Ambience {
   }
 
   get evening() { return this.target === 1; }
+  get fading() { return this.level !== this.target; }
 
   setEvening(on, instant = false) {
     this.target = on ? 1 : 0;
