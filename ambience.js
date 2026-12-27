@@ -1,5 +1,6 @@
 // Extras that make a scene a place to sit in: background sound, evening light, and seats.
 import * as THREE from "three";
+import { isHand } from "./hands.js";
 import { SplatEdit, SplatEditRgbaBlendMode, SplatEditSdf, SplatEditSdfType } from "@sparkjsdev/spark";
 
 const DAY = { tint: new THREE.Color(1, 1, 1), sky: new THREE.Color(0xaec6d8) };
@@ -161,7 +162,7 @@ export class Buttons {
   pressed(session) {
     const now = [];
     for (const source of session?.inputSources ?? []) {
-      if (!source.gamepad || source.hand) continue;
+      if (!source.gamepad || isHand(source)) continue;
       const names = source.handedness === "right" ? { 1: "rightGrip", 4: "A", 5: "B" } : { 4: "X", 5: "Y" };
       for (const [index, name] of Object.entries(names)) {
         const down = source.gamepad.buttons[index]?.pressed ?? false;

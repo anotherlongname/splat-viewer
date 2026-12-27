@@ -1,11 +1,13 @@
-// The scene list inside VR: a panel in front of the viewer, used by pointing the right
-// controller and pulling its trigger. It hangs in the rig, so it stays put as the scene changes.
+// The scene list and settings inside VR: a panel in front of the viewer, used by pointing the right
+// controller and pulling its trigger, or by pointing either hand and pinching. It hangs in the rig, so it stays put as the scene changes.
 import * as THREE from "three";
+import { isHand } from "./hands.js";
 
 const WIDTH = 1200; // pixels
-const HEIGHT = 900;
+const HEIGHT = 990;
 const METRES = 1.2 / WIDTH; // size of a pixel
 const DISTANCE = 1.3;
+const STEADY = 40; // milliseconds over which a hand's pointing is smoothed
 const REACH = 3; // length of the pointer when it isn't on the panel
 const ACROSS = 3;
 const PER_PAGE = 6;
@@ -18,9 +20,11 @@ export function facts({ splats, bytes }) {
 }
 
 export class Menu {
-  // `getState` gives { entries, current, loading, progress, message }.
-  constructor(rig, { getState, onPick }) {
+  // `getState` gives { entries, current, loading, progress, message, settings: [{ label, act }] }.
+  constructor(rig, hands, { getState, onPick }) {
     this.rig = rig;
+    this.hands = hands;
+    this.side = "right"; // the hand that points: the last one to pinch
     this.getState = getState;
     this.onPick = onPick;
     this.page = 0;
@@ -65,6 +69,8 @@ export class Menu {
     const { entries, current } = this.getState();
     this.page = Math.max(0, Math.floor(entries.indexOf(current) / PER_PAGE));
     this.held = true; // a trigger that is already down doesn't count
+    this.hands.takePinches(); // nor does the pinch that opened it
+    this.steady = null;
     this.glow.visible = this.dot.visible = this.beam.visible = false;
     this.rig.add(this.panel, this.beam);
     this.changed();
@@ -86,13 +92,10 @@ export class Menu {
   update(frame, space, session) {
     if (!this.isOpen) return;
     if (this.dirty) { this.dirty = false; this.draw(); }
-    const source = [...session.inputSources].find((s) => s.handedness === "right" && s.gamepad && !s.hand);
-    const pose = source && frame?.getPose(source.targetRaySpace, space);
-    const down = source?.gamepad.buttons[0]?.pressed ?? false;
-    const pulled = down && !this.held;
-    this.held = down;
-    this.beam.visible = Boolean(pose);
-    const at = pose && this.aim(new THREE.Matrix4().fromArray(pose.transform.matrix));
+    const { ray, pulled } = this.pointer(frame, space, session);
+    this.beam.visible = Boolean(ray);
+    if (!ray) this.dot.visible = false;
+    const at = ray && this.aim(ray);
     const target = at && this.targets.find((t) => at.x >= t.x && at.x < t.x + t.w && at.y >= t.y && at.y < t.y + t.h);
     this.glow.visible = Boolean(target);
     if (!target) return;
@@ -101,7 +104,51 @@ export class Menu {
     if (pulled) target.act();
   }
 
-  // Where the controller points on the panel, in pixels, or null. Also places the beam and dot.
+  // What is pointing, as a matrix, and whether it chose something just now.
+  pointer(frame, space, session) {
+    const sources = [...session.inputSources];
+    const poseOf = (source) => source && frame?.getPose(source.targetRaySpace, space);
+    const matrix = (pose) => new THREE.Matrix4().fromArray(pose.transform.matrix);
+    const pinches = this.hands.takePinches();
+    const controller = sources.find((s) => s.handedness === "right" && s.gamepad && !isHand(s));
+    const down = controller?.gamepad.buttons[0]?.pressed ?? false;
+    const pulled = down && !this.held;
+    this.held = down;
+    if (controller) {
+      const pose = poseOf(controller);
+      return { ray: pose && matrix(pose), pulled };
+    }
+    const poses = {};
+    for (const s of sources) if (isHand(s)) poses[s.handedness] = poseOf(s);
+    const other = this.side === "right" ? "left" : "right";
+    let chose = pinches.includes(this.side);
+    // The other hand's first pinch only makes it the one that points, since its beam wasn't on show.
+    if (!chose && poses[other] && (pinches.includes(other) || !poses[this.side])) {
+      this.side = other;
+      this.steady = null;
+      chose = false;
+    }
+    const pose = poses[this.side];
+    if (!pose) { this.steady = null; return { ray: null, pulled: false }; }
+    return { ray: this.smooth(matrix(pose)), pulled: chose };
+  }
+
+  // Hands tremble, and pinching nudges the ray.
+  smooth(hand) {
+    const now = performance.now();
+    const position = new THREE.Vector3(), turn = new THREE.Quaternion(), scale = new THREE.Vector3();
+    hand.decompose(position, turn, scale);
+    if (!this.steady) this.steady = { position, turn };
+    else {
+      const part = 1 - Math.exp((this.steady.at - now) / STEADY);
+      this.steady.position.lerp(position, part);
+      this.steady.turn.slerp(turn, part);
+    }
+    this.steady.at = now;
+    return hand.compose(this.steady.position, this.steady.turn, scale);
+  }
+
+  // Where the controller or hand points on the panel, in pixels, or null. Also places the beam and dot.
   aim(hand) {
     hand.decompose(this.beam.position, this.beam.quaternion, new THREE.Vector3());
     this.panel.updateMatrix();
@@ -118,7 +165,7 @@ export class Menu {
   }
 
   draw() {
-    const { entries, current, loading, progress, message } = this.getState();
+    const { entries, current, loading, progress, message, settings } = this.getState();
     const g = this.canvas.getContext("2d");
     this.targets = [];
     const box = (x, y, w, h, colour, radius = 14) => {
@@ -135,10 +182,10 @@ export class Menu {
       while (line && g.measureText(line).width > width) line = `${line.replace(/…$/, "").slice(0, -1)}…`;
       g.fillText(line, x, y);
     };
-    const button = (label, x, y, w, act) => {
-      box(x, y, w, 64, "#3a4550");
-      text(label, x + w / 2, y + 42, 28, w - 16, { align: "center" });
-      this.targets.push({ x, y, w, h: 64, act });
+    const button = (label, x, y, w, act, on = true) => {
+      box(x, y, w, 64, on ? "#3a4550" : "#262e36");
+      text(label, x + w / 2, y + 42, 28, w - 16, { align: "center", colour: on ? undefined : "#8b96a1" });
+      if (on) this.targets.push({ x, y, w, h: 64, act });
     };
 
     g.clearRect(0, 0, WIDTH, HEIGHT);
@@ -186,6 +233,7 @@ export class Menu {
       box(WIDTH / 2 - 300, 866, 600, 12, "#3a4550", 6);
       if (progress > 0) box(WIDTH / 2 - 300, 866, Math.max(12, 600 * progress), 12, "#9fd0ff", 6);
     }
+    settings.forEach(({ label, act }, i) => button(label, 30 + i * 290, 902, 270, act, Boolean(current && !loading)));
     this.texture.needsUpdate = true;
   }
 

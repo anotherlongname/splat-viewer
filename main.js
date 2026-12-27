@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { SparkControls, SparkRenderer, SparkXr, SplatAccumulator, SplatMesh } from "@sparkjsdev/spark";
 import { Ambience, Buttons, Sound, findSeat, sitAt } from "./ambience.js";
+import { Hands } from "./hands.js";
 import {
   describe, listScenes, openScene, recall, remember, removeScene, savePicture, saveScene,
 } from "./library.js";
@@ -28,8 +29,10 @@ if (typeof XRSystem !== "undefined") {
   const requestSession = XRSystem.prototype.requestSession;
   XRSystem.prototype.requestSession = async function (...args) {
     const session = await requestSession.apply(this, args);
+    hands.listen(session);
     session.addEventListener("visibilitychange", (e) => {
       e.stopImmediatePropagation();
+      hands.reset();
       quality.setWindowOpen(session.visibilityState !== "visible");
       xr.lastControllersUpdate = 0; // do not count the pause as walking time
     });
@@ -81,6 +84,8 @@ const xr = new SparkXr({
   referenceSpaceType: "local-floor",
   fixedFoveation: Number(params.get("fov") ?? (onHeadset ? 1 : 0)), // 1 = coarsest edges, 0 = even
   frameBufferScaleFactor: Number(params.get("res")) || 1,
+  // Optional, so refusing it leaves the controllers working. ?hands=0 doesn't ask.
+  sessionInit: { optionalFeatures: params.get("hands") === "0" ? [] : ["hand-tracking"] },
   // Left stick walks, right stick turns, left trigger and grip go up and down.
   controllers: {
     moveSpeed: 1.5, rotateSpeed: 1.5, moveDirection: true,
@@ -98,6 +103,7 @@ const xr = new SparkXr({
   onEnterXr: () => { camera.position.set(0, 0, 0); frames = 0; vrStart = performance.now(); needsSeat = true; },
   onExitXr: () => {
     quality.reset();
+    hands.reset();
     if (menu.isOpen) menu.close();
     const seconds = (performance.now() - vrStart) / 1000;
     fpsEl.textContent = `Last VR session: ${(frames / seconds).toFixed(0)} fps average`;
@@ -123,8 +129,12 @@ let needsSeat = false;
 let ambience;
 const sound = new Sound();
 const buttons = new Buttons();
-const menu = new Menu(rig, {
-  getState: () => ({ entries, current: current?.entry, loading, ...said }),
+const hands = new Hands(rig);
+const menu = new Menu(rig, hands, {
+  getState: () => ({
+    entries, current: current?.entry, loading, ...said,
+    settings: Object.keys(actions).map((name) => ({ label: labels()[name], act: () => act(name) })),
+  }),
   onPick: (entry) => { if (entry === current?.entry) menu.close(); else switchTo(entry); },
 });
 
@@ -153,11 +163,16 @@ const actions = {
 const byButton = { A: "seat", B: "evening", X: "sound", Y: "quality" };
 const byKey = { KeyC: "seat", KeyN: "evening", KeyM: "sound", KeyB: "quality" };
 
+// What each button says, on the page and in the menu.
+const labels = () => ({
+  seat: `Seat: ${seats[seat].name}`,
+  evening: ambience?.evening ? "Evening" : "Day",
+  quality: quality.background ? "Background quality" : "Immersive quality",
+  sound: sound.on ? "Sound on" : "Sound off",
+});
 function showButtons() {
-  document.getElementById("b-seat").textContent = `Seat: ${seats[seat].name}`;
-  document.getElementById("b-evening").textContent = ambience?.evening ? "Evening" : "Day";
-  document.getElementById("b-quality").textContent = quality.background ? "Background quality" : "Immersive quality";
-  document.getElementById("b-sound").textContent = sound.on ? "Sound on" : "Sound off";
+  for (const [name, label] of Object.entries(labels())) document.getElementById(`b-${name}`).textContent = label;
+  menu.changed();
 }
 function act(name) { actions[name](); showButtons(); }
 for (const name of Object.keys(actions)) {
@@ -181,6 +196,7 @@ renderer.setAnimationLoop((_time, xrFrame) => {
       if (camera.position.y !== 0) { sitAt(rig, camera, seats[seat]); needsSeat = false; }
     }
     xr.updateControllers(camera);
+    if (hands.opens(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession(), camera, !menu.isOpen)) menu.open(camera);
     menu.update(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession());
     quality.scaleViews(xrFrame, renderer.xr.getReferenceSpace());
   } else {
