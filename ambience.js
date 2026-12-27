@@ -1,19 +1,23 @@
-// Extras that make a scene a place to sit in: background sound, evening light, and seats.
+// Extras that make a scene a place to sit in: background sound, looks, lamps, and seats.
 import * as THREE from "three";
 import { isHand } from "./hands.js";
+import { LOOKS, MISTS, addMist, addSaturation } from "./looks.js";
 import { SplatEdit, SplatEditRgbaBlendMode, SplatEditSdf, SplatEditSdfType } from "@sparkjsdev/spark";
 
-const DAY = { tint: new THREE.Color(1, 1, 1), sky: new THREE.Color(0xaec6d8) };
-// Colours are multiplied by the tint, so this darkens everything and leans it blue.
-const EVENING = { tint: new THREE.Color(0.3, 0.34, 0.5), sky: new THREE.Color(0x141d30) };
 const FADE_SECONDS = 4;
 
+// The look and mist of the open scene, and its lamps.
 export class Ambience {
-  constructor(scene, mesh, settings) {
+  constructor(scene, spark, mesh, settings) {
     this.scene = scene;
     this.mesh = mesh;
-    this.target = 0; // 0 = day, 1 = evening
-    this.level = 0;
+    this.saturation = addSaturation(mesh);
+    this.mistUniforms = addMist(spark.material);
+    this.look = LOOKS[0];
+    this.mist = MISTS[0];
+    // What shows now, which is between two looks while fading.
+    this.now = { tint: new THREE.Color(), sky: new THREE.Color(), saturation: 1, lamps: 0, mist: 0 };
+    this.done = 1; // how much of the fade has passed
     this.lamps = (settings.lamps ?? []).map((lamp) => {
       const sdf = new SplatEditSdf({
         type: SplatEditSdfType.SPHERE, radius: lamp.radius, color: new THREE.Color(1, 1, 1), opacity: 1,
@@ -27,19 +31,20 @@ export class Ambience {
     });
   }
 
-  get evening() { return this.target === 1; }
-  get fading() { return this.level !== this.target; }
-
-  setEvening(on, instant = false) {
-    this.target = on ? 1 : 0;
-    if (instant) { this.level = this.target; this.apply(); }
+  set(look, mist, instant = false) {
+    this.look = look;
+    this.mist = mist;
+    this.from = { ...this.now, tint: this.now.tint.clone(), sky: this.now.sky.clone() };
+    this.done = 0;
+    this.fading = true;
+    if (instant) { this.done = 1; this.apply(); this.fading = false; }
   }
 
   update(dt) {
-    if (this.level === this.target) return;
-    const step = Math.min(dt, 0.1) / FADE_SECONDS;
-    this.level += THREE.MathUtils.clamp(this.target - this.level, -step, step);
-    if (Math.abs(this.level - this.target) < 1e-4) this.level = this.target;
+    if (!this.fading) return;
+    // Still fading for a frame after the last change, or background quality would never show it.
+    if (this.done === 1) { this.fading = false; return; }
+    this.done = Math.min(1, this.done + Math.min(dt, 0.1) / FADE_SECONDS);
     this.apply();
   }
 
@@ -48,18 +53,34 @@ export class Ambience {
     for (const { edit } of this.lamps) this.scene.remove(edit);
     this.lamps = [];
     this.mesh = undefined;
-    this.level = this.target;
+    this.fading = false;
   }
 
   apply() {
-    const k = THREE.MathUtils.smoothstep(this.level, 0, 1);
-    this.mesh.recolor = DAY.tint.clone().lerp(EVENING.tint, k);
-    this.scene.background.copy(DAY.sky).lerp(EVENING.sky, k);
+    const { now, from, look } = this;
+    const k = THREE.MathUtils.smoothstep(this.done, 0, 1);
+    now.tint.lerpColors(from.tint, look.tint, k);
+    now.sky.lerpColors(from.sky, look.sky, k);
+    now.saturation = THREE.MathUtils.lerp(from.saturation, look.saturation, k);
+    now.lamps = THREE.MathUtils.lerp(from.lamps, look.lamps, k);
+    now.mist = THREE.MathUtils.lerp(from.mist, this.mist.density, k);
+    this.mesh.recolor = now.tint.clone();
+    this.saturation.value = now.saturation;
+    this.mesh.updateVersion();
+    this.scene.background.copy(now.sky);
+    if (this.mistUniforms) {
+      // Splat colours are already as the screen shows them, so the sky's must be too.
+      const { r, g, b } = now.sky.getRGB({}, THREE.SRGBColorSpace);
+      this.mistUniforms.mistColor.value.set(r, g, b);
+      this.mistUniforms.mistDensity.value = now.mist;
+    }
     for (const { edit, sdf, color } of this.lamps) {
-      sdf.color.setRGB(1, 1, 1, THREE.LinearSRGBColorSpace).lerp(color, k);
-      // Lamps cost a little on every splat, so they are only present in the evening.
-      if (k > 0 && !edit.parent) this.scene.add(edit);
-      if (k === 0 && edit.parent) this.scene.remove(edit);
+      // Up to full strength they fade in; past that they only get brighter, against a darker look.
+      sdf.color.setRGB(1, 1, 1, THREE.LinearSRGBColorSpace).lerp(color, Math.min(1, now.lamps))
+        .multiplyScalar(Math.max(1, now.lamps));
+      // Lamps cost a little on every splat, so they are only present when lit.
+      if (now.lamps > 0 && !edit.parent) this.scene.add(edit);
+      if (now.lamps === 0 && edit.parent) this.scene.remove(edit);
     }
   }
 }

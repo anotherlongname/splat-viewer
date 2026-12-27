@@ -5,6 +5,7 @@ import { Hands } from "./hands.js";
 import {
   describe, listScenes, openScene, recall, remember, removeScene, savePicture, saveScene,
 } from "./library.js";
+import { LOOKS, MISTS, after, findLook, findMist } from "./looks.js";
 import { Menu, facts } from "./menu.js";
 import { canTakePicture, takePicture } from "./picture.js";
 import { Quality } from "./quality.js";
@@ -134,12 +135,22 @@ const version = document.getElementById("version").textContent; // filled in by 
 const menu = new Menu(rig, hands, {
   getState: () => ({
     entries, current: current?.entry, loading, ...said, version,
-    settings: Object.keys(actions).map((name) => ({ label: labels()[name], act: () => act(name) })),
+    looks: LOOKS.map((look) => ({
+      label: look.name, on: look === ambience?.look, act: () => { setLook(look); showButtons(); },
+    })),
+    settings: Object.keys(actions).filter((name) => name !== "look") // each look has its own button
+      .map((name) => ({ label: labels()[name], act: () => act(name) })),
   }),
   onPick: (entry) => { if (entry === current?.entry) menu.close(); else switchTo(entry); },
 });
 
 // Changes made by hand are remembered for the scene they were made in.
+function setLook(look, mist = ambience?.mist) {
+  if (!current) return;
+  ambience.set(look, mist);
+  sound.set(look.sound);
+  remember(current.entry.name, { look: look.id, mist: mist.id });
+}
 const actions = {
   seat() {
     if (!current) return;
@@ -147,12 +158,8 @@ const actions = {
     needsSeat = true;
     remember(current.entry.name, { seat: { index: seat, name: seats[seat].name } });
   },
-  evening() {
-    if (!current) return;
-    ambience.setEvening(!ambience.evening);
-    sound.set(ambience.evening ? "evening" : "day");
-    remember(current.entry.name, { evening: ambience.evening });
-  },
+  look() { if (current) setLook(after(LOOKS, ambience.look)); },
+  mist() { if (current) setLook(ambience.look, after(MISTS, ambience.mist)); },
   quality() { quality.setBackground(!quality.background); },
   sound() {
     if (!current) return;
@@ -161,13 +168,14 @@ const actions = {
     remember(current.entry.name, { sound: sound.on });
   },
 };
-const byButton = { A: "seat", B: "evening", X: "sound", Y: "quality" };
-const byKey = { KeyC: "seat", KeyN: "evening", KeyM: "sound", KeyB: "quality" };
+const byButton = { A: "seat", B: "look", X: "sound", Y: "quality" };
+const byKey = { KeyC: "seat", KeyN: "look", KeyG: "mist", KeyM: "sound", KeyB: "quality" };
 
 // What each button says, on the page and in the menu.
 const labels = () => ({
   seat: `Seat: ${seats[seat].name}`,
-  evening: ambience?.evening ? "Evening" : "Day",
+  look: `Look: ${(ambience?.look ?? LOOKS[0]).name}`,
+  mist: (ambience?.mist ?? MISTS[0]).name,
   quality: quality.background ? "Background quality" : "Immersive quality",
   sound: sound.on ? "Sound on" : "Sound off",
 });
@@ -230,7 +238,7 @@ addEventListener("resize", () => {
 });
 
 // Options that are about one scene, so they go no further than the scene the link opens.
-const SCENE_OPTIONS = ["seat", "light", "sound"];
+const SCENE_OPTIONS = ["seat", "light", "mist", "sound"];
 function linkTo(name) {
   const next = new URLSearchParams(location.search); // keep any tuning options
   for (const option of SCENE_OPTIONS) next.delete(option);
@@ -414,7 +422,7 @@ async function open(entry, options) {
   }
 }
 
-async function show(entry, source, mesh, { seat: wantedSeat, evening = false, sound: soundOn = true }) {
+async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist, sound: soundOn = true }) {
   const { name } = entry;
   let note = "";
   if (source.placement) {
@@ -431,9 +439,9 @@ async function show(entry, source, mesh, { seat: wantedSeat, evening = false, so
   const { settings } = source;
   seats = settings.seats?.length ? settings.seats : NO_SEATS;
   seat = findSeat(seats, wantedSeat);
-  ambience = new Ambience(scene, mesh, settings);
-  ambience.setEvening(evening, true);
-  sound.set(evening ? "evening" : "day", soundOn);
+  ambience = new Ambience(scene, spark, mesh, settings);
+  ambience.set(findLook({ look, evening }), findMist(mist), true);
+  sound.set(ambience.look.sound, soundOn);
   sound.use(settings.sounds, source.sound);
   const merged = quality.use(spark, mesh);
   if (quality.active === quality.light) {
@@ -458,7 +466,7 @@ async function switchTo(entry, options = recall(entry.name), keepAddress = false
   loading = entry;
   const before = current && {
     entry: current.entry,
-    options: { seat: { index: seat, name: seats[seat].name }, evening: ambience.evening, sound: sound.on },
+    options: { seat: { index: seat, name: seats[seat].name }, look: ambience.look.id, mist: ambience.mist.id, sound: sound.on },
   };
   let opened = false;
   try {
@@ -528,7 +536,11 @@ async function describeAll(quick = false) {
 function linkOptions() {
   const options = {};
   if (params.has("seat")) options.seat = params.get("seat");
-  if (params.has("light")) options.evening = params.get("light") === "evening";
+  if (params.has("light")) { // a look's id, or "evening" from before there were looks
+    options.look = params.get("light");
+    options.evening = options.look === "evening";
+  }
+  if (params.has("mist")) options.mist = params.get("mist");
   if (params.has("sound")) options.sound = params.get("sound") !== "off";
   return options;
 }

@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { isHand } from "./hands.js";
 
 const WIDTH = 1200; // pixels
-const HEIGHT = 990;
+const HEIGHT = 1080;
 const METRES = 1.2 / WIDTH; // size of a pixel
 const DISTANCE = 1.3;
 const STEADY = 40; // milliseconds over which a hand's pointing is smoothed
@@ -20,7 +20,8 @@ export function facts({ splats, bytes }) {
 }
 
 export class Menu {
-  // `getState` gives { entries, current, loading, progress, message, settings: [{ label, act }] }.
+  // `getState` gives { entries, current, loading, progress, message, looks: [{ label, on, act }],
+  // settings: [{ label, act }] }.
   constructor(rig, hands, { getState, onPick }) {
     this.rig = rig;
     this.hands = hands;
@@ -165,7 +166,7 @@ export class Menu {
   }
 
   draw() {
-    const { entries, current, loading, progress, message, settings, version } = this.getState();
+    const { entries, current, loading, progress, message, looks, settings, version } = this.getState();
     const g = this.canvas.getContext("2d");
     this.targets = [];
     const box = (x, y, w, h, colour, radius = 14) => {
@@ -182,8 +183,8 @@ export class Menu {
       while (line && g.measureText(line).width > width) line = `${line.replace(/…$/, "").slice(0, -1)}…`;
       g.fillText(line, x, y);
     };
-    const button = (label, x, y, w, act, on = true) => {
-      box(x, y, w, 64, on ? "#3a4550" : "#262e36");
+    const button = (label, x, y, w, act, on = true, chosen = false) => {
+      box(x, y, w, 64, !on ? "#262e36" : chosen ? "#2f5f8a" : "#3a4550");
       text(label, x + w / 2, y + 42, 28, w - 16, { align: "center", colour: on ? undefined : "#8b96a1" });
       if (on) this.targets.push({ x, y, w, h: 64, act });
     };
@@ -234,7 +235,9 @@ export class Menu {
       box(WIDTH / 2 - 300, 866, 600, 12, "#3a4550", 6);
       if (progress > 0) box(WIDTH / 2 - 300, 866, Math.max(12, 600 * progress), 12, "#9fd0ff", 6);
     }
-    settings.forEach(({ label, act }, i) => button(label, 30 + i * 290, 902, 270, act, Boolean(current && !loading)));
+    const usable = Boolean(current && !loading);
+    looks.forEach(({ label, act, on }, i) => button(label, 30 + i * 231, 902, 216, act, usable, on));
+    settings.forEach(({ label, act }, i) => button(label, 30 + i * 290, 984, 270, act, usable));
     this.texture.needsUpdate = true;
   }
 

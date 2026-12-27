@@ -228,7 +228,8 @@ async function openFromServer({ name }) {
   };
 }
 
-// Each scene's last seat, light and sound: { seat: { index, name }, evening, sound }. Only what
+// Each scene's last seat, look, mist and sound: { seat: { index, name }, look, mist, sound }, or
+// { evening } from before there were looks. Only what
 // was changed by hand is kept, so an option in a link is never remembered.
 const memoryKey = (name) => `splat-viewer-scene:${name}`;
 
