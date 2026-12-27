@@ -165,7 +165,7 @@ export class Menu {
   }
 
   draw() {
-    const { entries, current, loading, progress, message, settings } = this.getState();
+    const { entries, current, loading, progress, message, settings, version } = this.getState();
     const g = this.canvas.getContext("2d");
     this.targets = [];
     const box = (x, y, w, h, colour, radius = 14) => {
@@ -190,7 +190,8 @@ export class Menu {
 
     g.clearRect(0, 0, WIDTH, HEIGHT);
     box(0, 0, WIDTH, HEIGHT, "#1b2026f2", 32);
-    text("Scenes", 30, 68, 42, 600, { weight: 600 });
+    text("Scenes", 30, 68, 42, 300, { weight: 600 });
+    text(`Viewer version: ${version}`, WIDTH - 210, 62, 23, 600, { colour: "#b9c3cd", align: "right" });
     button("Close", WIDTH - 180, 20, 150, () => this.close());
 
     const pages = Math.max(1, Math.ceil(entries.length / PER_PAGE));

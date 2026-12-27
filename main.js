@@ -130,9 +130,10 @@ let ambience;
 const sound = new Sound();
 const buttons = new Buttons();
 const hands = new Hands(rig);
+const version = document.getElementById("version").textContent; // filled in by build_standalone.py
 const menu = new Menu(rig, hands, {
   getState: () => ({
-    entries, current: current?.entry, loading, ...said,
+    entries, current: current?.entry, loading, ...said, version,
     settings: Object.keys(actions).map((name) => ({ label: labels()[name], act: () => act(name) })),
   }),
   onPick: (entry) => { if (entry === current?.entry) menu.close(); else switchTo(entry); },
@@ -562,6 +563,12 @@ async function keepOffline() {
   if (!document.documentElement.hasAttribute("data-standalone")) return;
   const el = document.getElementById("offline");
   if (!navigator.serviceWorker) { el.textContent = "This browser can't keep the viewer for offline use."; return; }
+  // A newer copy takes over in the background; this page keeps running the one it opened with.
+  let updating = Boolean(navigator.serviceWorker.controller); // the first copy ever isn't an update
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (updating) document.getElementById("update").textContent = "Update downloaded. Reload the page to use it.";
+    updating = true;
+  });
   try {
     await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
     await navigator.serviceWorker.ready;
