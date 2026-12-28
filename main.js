@@ -29,7 +29,8 @@ if (!onHeadset && typeof XRWebGLBinding !== "undefined") {
 if (typeof XRSystem !== "undefined") {
   const requestSession = XRSystem.prototype.requestSession;
   XRSystem.prototype.requestSession = async function (...args) {
-    const session = await requestSession.apply(this, args);
+    updates.entering = true;
+    const session = await requestSession.apply(this, args).catch((e) => { updates.entering = false; throw e; });
     hands.listen(session);
     session.addEventListener("visibilitychange", (e) => {
       e.stopImmediatePropagation();
@@ -40,6 +41,15 @@ if (typeof XRSystem !== "undefined") {
     return session;
   };
 }
+
+// A newer viewer is downloaded in the background. It's put to use as soon as that interrupts nothing:
+// the page reloads, unless VR is running or starting, or a scene is being saved or opened.
+const updates = {
+  ready: false, entering: false, saving: false,
+  use() {
+    if (this.ready && !this.entering && !this.saving && !loading && !renderer.xr.isPresenting) location.reload();
+  },
+};
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
 // Browsers start with hardware dithering on. Splats blend many faint layers on each pixel,
@@ -101,7 +111,7 @@ const xr = new SparkXr({
       ? "VR is ready"
       : "VR not available. Connect the headset, then reload this page.";
   },
-  onEnterXr: () => { camera.position.set(0, 0, 0); frames = 0; vrStart = performance.now(); needsSeat = true; },
+  onEnterXr: () => { updates.entering = false; camera.position.set(0, 0, 0); frames = 0; vrStart = performance.now(); needsSeat = true; },
   onExitXr: () => {
     quality.reset();
     hands.reset();
@@ -112,6 +122,7 @@ const xr = new SparkXr({
     camera.position.set(0, EYE_HEIGHT, 0);
     camera.quaternion.identity();
     sitAt(rig, camera, seats[seat]);
+    setTimeout(() => updates.use(), 500);
   },
 });
 
@@ -136,7 +147,8 @@ const hands = new Hands(rig);
 const version = document.getElementById("version").textContent; // filled in by build_standalone.py
 const menu = new Menu(rig, hands, {
   getState: () => ({
-    entries, current: current?.entry, loading, ...said, version,
+    entries, current: current?.entry, loading, ...said,
+    version: updates.ready ? "update ready, exit VR to get it" : version,
     looks: LOOKS.map((look) => ({
       label: look.name, on: look === ambience?.look, act: () => { setLook(look); showButtons(); },
     })),
@@ -203,6 +215,7 @@ renderer.setAnimationLoop((_time, xrFrame) => {
   frames++;
   const tick = performance.now();
   ambience?.update((tick - lastFrame) / 1000, camera.getWorldPosition(eye));
+  sound.hear(camera);
   lastFrame = tick;
   if (renderer.xr.isPresenting) {
     for (const b of buttons.pressed(renderer.xr.getSession())) {
@@ -327,6 +340,7 @@ picker.addEventListener("change", async () => {
   picker.value = "";
   if (!file) return;
   statusEl.textContent = `Saving ${file.name}…`;
+  updates.saving = true;
   try {
     const name = await saveScene(file);
     await listAgain(name);
@@ -336,6 +350,8 @@ picker.addEventListener("change", async () => {
     console.error(e);
     statusEl.textContent = e.message;
   }
+  updates.saving = false;
+  updates.use();
 });
 
 // Entries that were listed before stay the same objects, because the open scene refers to its
@@ -453,7 +469,7 @@ async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist
   ambience.set(findLook({ look, evening }), findMist(mist), true);
   ambience.firefliesOn = fireflies;
   sound.set(ambience.look.sound, soundOn);
-  sound.use(settings.sounds, source.sound);
+  sound.use(settings.sounds, source.sound, settings.soundPlaces);
   const merged = quality.use(spark, mesh);
   if (quality.active === quality.light) {
     // Showing the whole scene first is what background quality is there to avoid.
@@ -507,6 +523,7 @@ async function switchTo(entry, options = recall(entry.name), keepAddress = false
   refresh();
   if (opened && menu.isOpen) menu.close();
   if (!opened && !menu.isOpen && renderer.xr.isPresenting) menu.open(camera); // to show what went wrong
+  updates.use();
   return opened;
 }
 
@@ -590,11 +607,20 @@ async function keepOffline() {
   // A newer copy takes over in the background; this page keeps running the one it opened with.
   let updating = Boolean(navigator.serviceWorker.controller); // the first copy ever isn't an update
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (updating) document.getElementById("update").textContent = "Update downloaded. Reload the page to use it.";
+    if (updating) {
+      document.getElementById("update").textContent = "Update downloaded. The page reloads to use it.";
+      updates.ready = true;
+      menu.changed();
+      updates.use();
+    }
     updating = true;
   });
   try {
-    await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+    const copy = await navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" });
+    // A headset keeps the page open for days, so opening it isn't often enough to look for updates.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") copy.update().catch(() => {}); // there may be no network
+    });
     await navigator.serviceWorker.ready;
     el.textContent = "Ready to use offline";
   } catch (e) {

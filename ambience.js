@@ -103,7 +103,9 @@ export class Sound {
 
   // Change to another scene's sounds. One AudioContext serves them all, because a new one
   // could need another click before it plays.
-  use(names = {}, read) {
+  // `places` says where in the scene a sound comes from; one without a place is all around.
+  use(names = {}, read, places = {}) {
+    this.places = places; // { day, evening } -> [x, y, z]
     this.names = names; // { day, evening } -> sound name
     this.read = read; // gives the file's bytes for a sound name
     this.failed = false;
@@ -112,10 +114,11 @@ export class Sound {
 
   // Decoded sound is large (about 70 MB for three minutes), so it must go with its scene.
   release() {
-    for (const { gain, source } of Object.values(this.tracks)) {
+    for (const { gain, source, from } of Object.values(this.tracks)) {
       source?.stop();
       source?.disconnect();
       gain.disconnect();
+      from?.disconnect();
     }
     this.tracks = {};
     this.names = {};
@@ -132,7 +135,15 @@ export class Sound {
   async load(mode) {
     const track = { gain: this.ctx.createGain() };
     track.gain.gain.value = 0;
-    track.gain.connect(this.ctx.destination);
+    const place = this.places[mode];
+    if (place) {
+      // Full strength within a few metres, then slowly fainter, so it's still heard across a yard.
+      const from = track.from = new PannerNode(this.ctx, {
+        panningModel: "HRTF", distanceModel: "inverse", refDistance: 2.5, rolloffFactor: 0.8,
+        positionX: place[0], positionY: place[1], positionZ: place[2],
+      });
+      track.gain.connect(from).connect(this.ctx.destination);
+    } else track.gain.connect(this.ctx.destination);
     this.tracks[mode] = track;
     const gone = () => this.tracks[mode] !== track; // the scene changed while this was loading
     const file = await this.read(this.names[mode]);
@@ -145,6 +156,20 @@ export class Sound {
     source.loop = true; // the files are prepared so the end runs into the start
     source.connect(track.gain);
     source.start();
+  }
+
+  // Call every frame with the head, so that a sound with a place stays there as the head turns.
+  hear(camera) {
+    if (!this.ctx || !Object.values(this.tracks).some((t) => t.from)) return;
+    const { listener } = this.ctx;
+    const now = {
+      position: camera.getWorldPosition(new THREE.Vector3()),
+      forward: camera.getWorldDirection(new THREE.Vector3()),
+      up: new THREE.Vector3(0, 1, 0).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion())),
+    };
+    for (const [name, v] of Object.entries(now)) {
+      for (const axis of ["x", "y", "z"]) listener[`${name}${axis.toUpperCase()}`].value = v[axis];
+    }
   }
 
   set(mode, on = this.on) { this.mode = mode; this.on = on; this.refresh(); }
