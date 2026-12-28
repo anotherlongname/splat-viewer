@@ -4,15 +4,15 @@ import * as THREE from "three";
 import { dyno } from "@sparkjsdev/spark";
 
 // Colours are multiplied by the tint. `lamps` is how strongly a scene's lamps shine, and `sound`
-// which of its sounds plays. Dusk is the evening mode that was tuned on the headset.
-const look = (id, name, tint, sky, saturation, lamps, sound) => ({
-  id, name, tint: new THREE.Color(...tint), sky: new THREE.Color(sky), saturation, lamps, sound,
+// which of its sounds plays. `fireflies` is how bright they are. Dusk is the evening mode that was tuned on the headset.
+const look = (id, name, tint, sky, saturation, lamps, sound, fireflies = 0) => ({
+  id, name, tint: new THREE.Color(...tint), sky: new THREE.Color(sky), saturation, lamps, sound, fireflies,
 });
 export const LOOKS = [
   look("day", "Day", [1, 1, 1], 0xaec6d8, 1, 0, "day"),
   look("golden", "Golden hour", [1, 0.86, 0.65], 0xe6c9a2, 1.08, 0, "day"),
-  look("dusk", "Dusk", [0.3, 0.34, 0.5], 0x141d30, 1, 1, "evening"),
-  look("night", "Night", [0.13, 0.16, 0.27], 0x070b16, 0.35, 1.7, "evening"),
+  look("dusk", "Dusk", [0.3, 0.34, 0.5], 0x141d30, 1, 1, "evening", 0.8),
+  look("night", "Night", [0.13, 0.16, 0.27], 0x070b16, 0.35, 1.7, "evening", 1),
   look("overcast", "Overcast", [0.76, 0.8, 0.84], 0xa9b0b5, 0.5, 0, "day"),
 ];
 // `density` is how much of what is left each metre hides, beyond MIST_START.

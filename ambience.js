@@ -1,5 +1,6 @@
 // Extras that make a scene a place to sit in: background sound, looks, lamps, and seats.
 import * as THREE from "three";
+import { Fireflies } from "./fireflies.js";
 import { isHand } from "./hands.js";
 import { LOOKS, MISTS, addMist, addSaturation } from "./looks.js";
 import { SplatEdit, SplatEditRgbaBlendMode, SplatEditSdf, SplatEditSdfType } from "@sparkjsdev/spark";
@@ -17,6 +18,8 @@ export class Ambience {
     this.mist = MISTS[0];
     // What shows now, which is between two looks while fading.
     this.now = { tint: new THREE.Color(), sky: new THREE.Color(), saturation: 1, lamps: 0, mist: 0 };
+    this.fireflies = new Fireflies(scene, mesh);
+    this.firefliesOn = true; // in the looks that have them
     this.done = 1; // how much of the fade has passed
     this.lamps = (settings.lamps ?? []).map((lamp) => {
       const sdf = new SplatEditSdf({
@@ -40,7 +43,9 @@ export class Ambience {
     if (instant) { this.done = 1; this.apply(); this.fading = false; }
   }
 
-  update(dt) {
+  // `eye` is where the head is in the scene.
+  update(dt, eye) {
+    this.fireflies.update(dt, eye, this.firefliesOn ? this.look.fireflies : 0, this.now.mist);
     if (!this.fading) return;
     // Still fading for a frame after the last change, or background quality would never show it.
     if (this.done === 1) { this.fading = false; return; }
@@ -52,6 +57,7 @@ export class Ambience {
   close() {
     for (const { edit } of this.lamps) this.scene.remove(edit);
     this.lamps = [];
+    this.fireflies.close();
     this.mesh = undefined;
     this.fading = false;
   }

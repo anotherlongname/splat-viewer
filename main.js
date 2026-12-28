@@ -119,6 +119,7 @@ let frames = 0;
 let vrStart = 0;
 let lastFps = performance.now();
 let lastFrame = performance.now();
+const eye = new THREE.Vector3();
 
 const NO_SEATS = [{ name: "Start", position: [0, 0, 0], facing: 0 }];
 let entries = []; // every scene that can be opened
@@ -143,6 +144,7 @@ const menu = new Menu(rig, hands, {
       .map((name) => ({ label: labels()[name], act: () => act(name) })),
   }),
   onPick: (entry) => { if (entry === current?.entry) menu.close(); else switchTo(entry); },
+  onExit: () => setTimeout(() => renderer.xr.getSession()?.end()), // not in the middle of a frame
 });
 
 // Changes made by hand are remembered for the scene they were made in.
@@ -161,6 +163,11 @@ const actions = {
   },
   look() { if (current) setLook(after(LOOKS, ambience.look)); },
   mist() { if (current) setLook(ambience.look, after(MISTS, ambience.mist)); },
+  fireflies() {
+    if (!current) return;
+    ambience.firefliesOn = !ambience.firefliesOn;
+    remember(current.entry.name, { fireflies: ambience.firefliesOn });
+  },
   quality() { quality.setBackground(!quality.background); },
   sound() {
     if (!current) return;
@@ -170,13 +177,14 @@ const actions = {
   },
 };
 const byButton = { A: "seat", B: "look", X: "sound", Y: "quality" };
-const byKey = { KeyC: "seat", KeyN: "look", KeyG: "mist", KeyM: "sound", KeyB: "quality" };
+const byKey = { KeyC: "seat", KeyN: "look", KeyG: "mist", KeyF: "fireflies", KeyM: "sound", KeyB: "quality" };
 
 // What each button says, on the page and in the menu.
 const labels = () => ({
   seat: `Seat: ${seats[seat].name}`,
   look: `Look: ${(ambience?.look ?? LOOKS[0]).name}`,
   mist: (ambience?.mist ?? MISTS[0]).name,
+  fireflies: ambience?.firefliesOn === false ? "Fireflies off" : "Fireflies on",
   quality: quality.background ? "Background quality" : "Immersive quality",
   sound: sound.on ? "Sound on" : "Sound off",
 });
@@ -194,7 +202,7 @@ addEventListener("click", () => sound.unlock());
 renderer.setAnimationLoop((_time, xrFrame) => {
   frames++;
   const tick = performance.now();
-  ambience?.update((tick - lastFrame) / 1000);
+  ambience?.update((tick - lastFrame) / 1000, camera.getWorldPosition(eye));
   lastFrame = tick;
   if (renderer.xr.isPresenting) {
     for (const b of buttons.pressed(renderer.xr.getSession())) {
@@ -240,7 +248,7 @@ addEventListener("resize", () => {
 });
 
 // Options that are about one scene, so they go no further than the scene the link opens.
-const SCENE_OPTIONS = ["seat", "light", "mist", "sound"];
+const SCENE_OPTIONS = ["seat", "light", "mist", "fireflies", "sound"];
 function linkTo(name) {
   const next = new URLSearchParams(location.search); // keep any tuning options
   for (const option of SCENE_OPTIONS) next.delete(option);
@@ -424,7 +432,7 @@ async function open(entry, options) {
   }
 }
 
-async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist, sound: soundOn = true }) {
+async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist, fireflies = true, sound: soundOn = true }) {
   const { name } = entry;
   let note = "";
   if (source.placement) {
@@ -443,6 +451,7 @@ async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist
   seat = findSeat(seats, wantedSeat);
   ambience = new Ambience(scene, spark, mesh, settings);
   ambience.set(findLook({ look, evening }), findMist(mist), true);
+  ambience.firefliesOn = fireflies;
   sound.set(ambience.look.sound, soundOn);
   sound.use(settings.sounds, source.sound);
   const merged = quality.use(spark, mesh);
@@ -468,7 +477,7 @@ async function switchTo(entry, options = recall(entry.name), keepAddress = false
   loading = entry;
   const before = current && {
     entry: current.entry,
-    options: { seat: { index: seat, name: seats[seat].name }, look: ambience.look.id, mist: ambience.mist.id, sound: sound.on },
+    options: { seat: { index: seat, name: seats[seat].name }, look: ambience.look.id, mist: ambience.mist.id, fireflies: ambience.firefliesOn, sound: sound.on },
   };
   let opened = false;
   try {
@@ -543,6 +552,7 @@ function linkOptions() {
     options.evening = options.look === "evening";
   }
   if (params.has("mist")) options.mist = params.get("mist");
+  if (params.has("fireflies")) options.fireflies = params.get("fireflies") !== "off";
   if (params.has("sound")) options.sound = params.get("sound") !== "off";
   return options;
 }

@@ -22,12 +22,13 @@ export function facts({ splats, bytes }) {
 export class Menu {
   // `getState` gives { entries, current, loading, progress, message, looks: [{ label, on, act }],
   // settings: [{ label, act }] }.
-  constructor(rig, hands, { getState, onPick }) {
+  constructor(rig, hands, { getState, onPick, onExit }) {
     this.rig = rig;
     this.hands = hands;
     this.side = "right"; // the hand that points: the last one to pinch
     this.getState = getState;
     this.onPick = onPick;
+    this.onExit = onExit;
     this.page = 0;
     this.pictures = new Map(); // entry -> ImageBitmap, for the page on show
     this.targets = []; // what can be pointed at: { x, y, w, h, act }
@@ -237,7 +238,13 @@ export class Menu {
     }
     const usable = Boolean(current && !loading);
     looks.forEach(({ label, act, on }, i) => button(label, 30 + i * 231, 902, 216, act, usable, on));
-    settings.forEach(({ label, act }, i) => button(label, 30 + i * 290, 984, 270, act, usable));
+    let x = 30;
+    settings.forEach(({ label, act }) => {
+      const w = / quality$/.test(label) ? 276 : 201;
+      button(label, x, 984, w, act, usable);
+      x += w + 15;
+    });
+    button("Exit VR", 200, 20, 170, this.onExit); // far from Close, so that neither is hit by mistake
     this.texture.needsUpdate = true;
   }
 
