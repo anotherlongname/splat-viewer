@@ -206,7 +206,7 @@ renderer.setAnimationLoop((_time, xrFrame) => {
       if (camera.position.y !== 0) { sitAt(rig, camera, seats[seat]); hands.steps = []; needsSeat = false; }
     }
     xr.updateControllers(camera);
-    if (hands.move(renderer.xr.getSession(), camera, !menu.isOpen && !loading)) menu.toggle(camera);
+    if (hands.move(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession(), camera, !menu.isOpen && !loading)) menu.toggle(camera);
     if (hands.opens(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession(), camera, !menu.isOpen)) menu.open(camera);
     menu.update(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession());
     quality.scaleViews(xrFrame, renderer.xr.getReferenceSpace());
