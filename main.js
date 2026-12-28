@@ -107,7 +107,8 @@ const xr = new SparkXr({
     hands.reset();
     if (menu.isOpen) menu.close();
     const seconds = (performance.now() - vrStart) / 1000;
-    fpsEl.textContent = `Last VR session: ${(frames / seconds).toFixed(0)} fps average`;
+    fpsEl.textContent = `Last VR session: ${(frames / seconds).toFixed(0)} fps average`
+      + (hands.gestures === false ? ". This browser doesn't report thumb swipes or the left-hand menu pinch." : "");
     camera.position.set(0, EYE_HEIGHT, 0);
     camera.quaternion.identity();
     sitAt(rig, camera, seats[seat]);
@@ -202,9 +203,10 @@ renderer.setAnimationLoop((_time, xrFrame) => {
     }
     // The head position is known only once the headset has reported it.
     if (needsSeat && xrFrame?.getViewerPose(renderer.xr.getReferenceSpace())) {
-      if (camera.position.y !== 0) { sitAt(rig, camera, seats[seat]); needsSeat = false; }
+      if (camera.position.y !== 0) { sitAt(rig, camera, seats[seat]); hands.steps = []; needsSeat = false; }
     }
     xr.updateControllers(camera);
+    if (hands.move(renderer.xr.getSession(), camera, !menu.isOpen && !loading)) menu.toggle(camera);
     if (hands.opens(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession(), camera, !menu.isOpen)) menu.open(camera);
     menu.update(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession());
     quality.scaleViews(xrFrame, renderer.xr.getReferenceSpace());
