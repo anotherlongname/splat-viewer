@@ -3,7 +3,7 @@
 // where nothing stands between it and the head. They never make Spark sort the splats again.
 import * as THREE from "three";
 
-const COUNT = 48;
+const COUNT = 26;
 const CELL = 0.2; // metres
 const HALF = 20; // the map reaches this far from the middle of the scene
 const LOW = -0.4, HIGH = 6;

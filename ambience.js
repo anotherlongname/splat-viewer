@@ -6,6 +6,7 @@ import { LOOKS, MISTS, addMist, addSaturation } from "./looks.js";
 import { SplatEdit, SplatEditRgbaBlendMode, SplatEditSdf, SplatEditSdfType } from "@sparkjsdev/spark";
 
 const FADE_SECONDS = 4;
+const PLACED = 1.6; // extra volume for a sound with a place, as distance makes it fainter
 
 // The look and mist of the open scene, and its lamps.
 export class Ambience {
@@ -137,9 +138,12 @@ export class Sound {
     track.gain.gain.value = 0;
     const place = this.places[mode];
     if (place) {
-      // Full strength within a few metres, then slowly fainter, so it's still heard across a yard.
+      // One channel only: the two sides of a stereo recording would each stay in their own ear, and
+      // sound as if they were everywhere. Full strength within 2 m, a quarter of it 7 m away.
+      track.gain.channelCount = 1;
+      track.gain.channelCountMode = "explicit";
       const from = track.from = new PannerNode(this.ctx, {
-        panningModel: "HRTF", distanceModel: "inverse", refDistance: 2.5, rolloffFactor: 0.8,
+        panningModel: "HRTF", distanceModel: "inverse", refDistance: 2, rolloffFactor: 1.2,
         positionX: place[0], positionY: place[1], positionZ: place[2],
       });
       track.gain.connect(from).connect(this.ctx.destination);
@@ -180,7 +184,7 @@ export class Sound {
       this.load(this.mode).catch((e) => { this.failed = true; console.error("sound", e); });
     }
     for (const [mode, track] of Object.entries(this.tracks)) {
-      track.gain.gain.setTargetAtTime(this.on && mode === this.mode ? this.volume : 0, this.ctx.currentTime, 1.2);
+      track.gain.gain.setTargetAtTime(this.on && mode === this.mode ? this.volume * (track.from ? PLACED : 1) : 0, this.ctx.currentTime, 1.2);
     }
   }
 }
