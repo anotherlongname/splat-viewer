@@ -454,7 +454,7 @@ async function open(entry, options) {
   }
 }
 
-async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist, fireflies = true, sound: soundOn = true }) {
+async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist, fireflies, sound: soundOn = true }) {
   const { name } = entry;
   let note = "";
   if (source.placement) {
@@ -473,7 +473,7 @@ async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist
   seat = findSeat(seats, wantedSeat);
   ambience = new Ambience(scene, spark, mesh, settings);
   ambience.set(findLook({ look, evening }), findMist(mist), true);
-  ambience.firefliesOn = fireflies;
+  ambience.firefliesOn = fireflies ?? !settings.indoor; // they belong outdoors
   sound.set(ambience.look.sound, soundOn);
   sound.use(settings.sounds, source.sound, settings.soundPlaces);
   const merged = quality.use(spark, mesh);

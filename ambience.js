@@ -6,6 +6,7 @@ import { LOOKS, MISTS, addMist, addSaturation } from "./looks.js";
 import { SplatEdit, SplatEditRgbaBlendMode, SplatEditSdf, SplatEditSdfType } from "@sparkjsdev/spark";
 
 const FADE_SECONDS = 4;
+const BLACK = new THREE.Color(0);
 const PLACED = 1.6; // extra volume for a sound with a place, as distance makes it fainter
 
 // The look and mist of the open scene, and its lamps.
@@ -15,6 +16,9 @@ export class Ambience {
     this.mesh = mesh;
     this.saturation = addSaturation(mesh);
     this.mistUniforms = addMist(spark.material);
+    // Splats are trained against black, so dark ones are often left half see-through. Outdoors the sky
+    // belongs behind them; indoors it shows through as a white haze.
+    this.indoor = settings.indoor === true;
     this.look = LOOKS[0];
     this.mist = MISTS[0];
     // What shows now, which is between two looks while fading.
@@ -74,7 +78,7 @@ export class Ambience {
     this.mesh.recolor = now.tint.clone();
     this.saturation.value = now.saturation;
     this.mesh.updateVersion();
-    this.scene.background.copy(now.sky);
+    this.scene.background.copy(this.indoor ? BLACK : now.sky);
     if (this.mistUniforms) {
       // Splat colours are already as the screen shows them, so the sky's must be too.
       const { r, g, b } = now.sky.getRGB({}, THREE.SRGBColorSpace);
