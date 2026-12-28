@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { isHand } from "./hands.js";
 
 const WIDTH = 1200; // pixels
-const HEIGHT = 1080;
+const HEIGHT = 1162;
 const METRES = 1.2 / WIDTH; // size of a pixel
 const DISTANCE = 1.3;
 const STEADY = 40; // milliseconds over which a hand's pointing is smoothed
@@ -238,12 +238,7 @@ export class Menu {
     }
     const usable = Boolean(current && !loading);
     looks.forEach(({ label, act, on }, i) => button(label, 30 + i * 231, 902, 216, act, usable, on));
-    let x = 30;
-    settings.forEach(({ label, act }) => {
-      const w = / quality$/.test(label) ? 276 : 201;
-      button(label, x, 984, w, act, usable);
-      x += w + 15;
-    });
+    settings.forEach(({ label, act }, i) => button(label, 30 + (i % 3) * 385, 984 + Math.floor(i / 3) * 82, 370, act, usable));
     button("Exit VR", 200, 20, 170, this.onExit); // far from Close, so that neither is hit by mistake
     this.texture.needsUpdate = true;
   }

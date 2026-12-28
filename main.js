@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { SparkControls, SparkRenderer, SparkXr, SplatAccumulator, SplatMesh } from "@sparkjsdev/spark";
 import { Ambience, Buttons, Sound, findSeat, sitAt } from "./ambience.js";
+import { VirtualHands } from "./handmodel.js";
 import { Hands } from "./hands.js";
 import {
   describe, listScenes, openScene, recall, remember, removeScene, savePicture, saveScene,
@@ -32,6 +33,7 @@ if (typeof XRSystem !== "undefined") {
     updates.entering = true;
     const session = await requestSession.apply(this, args).catch((e) => { updates.entering = false; throw e; });
     hands.listen(session);
+    virtualHands.prepare();
     session.addEventListener("visibilitychange", (e) => {
       e.stopImmediatePropagation();
       hands.reset();
@@ -115,6 +117,7 @@ const xr = new SparkXr({
   onExitXr: () => {
     quality.reset();
     hands.reset();
+    virtualHands.hide();
     if (menu.isOpen) menu.close();
     const seconds = (performance.now() - vrStart) / 1000;
     fpsEl.textContent = `Last VR session: ${(frames / seconds).toFixed(0)} fps average`
@@ -144,6 +147,7 @@ let ambience;
 const sound = new Sound();
 const buttons = new Buttons();
 const hands = new Hands(rig);
+const virtualHands = new VirtualHands(rig);
 const version = document.getElementById("version").textContent; // filled in by build_standalone.py
 const menu = new Menu(rig, hands, {
   getState: () => ({
@@ -153,7 +157,8 @@ const menu = new Menu(rig, hands, {
       label: look.name, on: look === ambience?.look, act: () => { setLook(look); showButtons(); },
     })),
     settings: Object.keys(actions).filter((name) => name !== "look") // each look has its own button
-      .map((name) => ({ label: labels()[name], act: () => act(name) })),
+      .map((name) => ({ label: labels()[name], act: () => act(name) }))
+      .concat({ label: virtualHands.on ? "Virtual hands on" : "Virtual hands off", act: () => { virtualHands.toggle(); menu.changed(); } }),
   }),
   onPick: (entry) => { if (entry === current?.entry) menu.close(); else switchTo(entry); },
   onExit: () => setTimeout(() => renderer.xr.getSession()?.end()), // not in the middle of a frame
@@ -230,6 +235,7 @@ renderer.setAnimationLoop((_time, xrFrame) => {
     if (hands.move(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession(), camera, !menu.isOpen && !loading)) menu.toggle(camera);
     if (hands.opens(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession(), camera, !menu.isOpen)) menu.open(camera);
     menu.update(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession());
+    virtualHands.update(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession(), ambience?.now.tint, menu.isOpen);
     quality.scaleViews(xrFrame, renderer.xr.getReferenceSpace());
   } else {
     if (needsSeat) {
@@ -538,6 +544,7 @@ function makePicture(from) {
     if (needsSeat || ambience.fading || !canTakePicture(spark, mesh, seats[seat])) { from.wantsPicture = true; return; }
     try {
       menu.panel.visible = menu.beam.visible = false;
+      virtualHands.hide(); // until the next frame
       const taken = takePicture(renderer, scene, spark, seats[seat]); // draws before it first waits
       menu.panel.visible = true;
       await savePicture(entry, await taken);
@@ -593,7 +600,7 @@ async function start() {
 
 // For tuning from the console.
 window.viewer = {
-  renderer, scene, camera, rig, quality, sound, menu,
+  renderer, scene, camera, rig, quality, sound, menu, virtualHands,
   get spark() { return current?.spark; },
   get mesh() { return current?.mesh; },
   get ambience() { return ambience; },
@@ -630,3 +637,4 @@ async function keepOffline() {
 }
 
 start().catch((e) => { console.error(e); statusEl.textContent = e.message; }).finally(keepOffline);
+if (navigator.xr) (window.requestIdleCallback ?? setTimeout)(() => virtualHands.prepare());
