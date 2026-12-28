@@ -8,11 +8,11 @@ import * as THREE from "three";
 const HOLD = 700; // milliseconds that both hands have to pinch to open the menu
 const GESTURES = { 4: "menu", 5: "left", 6: "right", 7: "forward", 8: "backward", 9: "tap" };
 const WALK_FOR = 15000; // milliseconds that swipes keep working after a thumb tap or the last swipe
-const STEP = 0.75; // metres for a swipe of the left hand, forward or back
+const STEP = 0.75; // metres for a swipe along the ground
 const RISE = 0.25; // metres for a swipe of the right hand, up or down
 const OPEN = 400; // milliseconds that a hand has to be open to turn its swipes off
 const GLIDE = 200; // milliseconds that a step takes
-const TURN = THREE.MathUtils.degToRad(45); // for a swipe to the side
+const TURN = THREE.MathUtils.degToRad(45); // for a swipe of the left hand to the side
 const IN_VIEW = Math.cos(THREE.MathUtils.degToRad(60)); // of where the head faces; a lap is further down
 
 // Without the hand-tracking feature a hand can come as a plain pointer, named only by its profile.
@@ -121,17 +121,18 @@ export class Hands {
       if (name === "menu" || (name !== "tap" && !this.walking[side])) continue;
       this.walking[side] ??= { curled: false, open: null };
       this.walking[side].until = now + WALK_FOR;
-      if (name === "left") this.turn(camera, TURN);
-      if (name === "right") this.turn(camera, -TURN);
-      if (name !== "forward" && name !== "backward") continue;
-      if (side === "right") {
-        this.steps.push({ along: new THREE.Vector3(0, name === "forward" ? RISE : -RISE, 0), start: now, done: 0 });
-      } else {
-        const along = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).setY(0);
+      if (name === "tap") continue;
+      const sideways = name === "left" || name === "right";
+      const sign = name === "forward" || name === "right" ? 1 : -1;
+      if (side === "left" && sideways) { this.turn(camera, -sign * TURN); continue; }
+      // The left hand walks, and the right hand goes up, down and sideways.
+      const along = new THREE.Vector3(0, sign * RISE, 0);
+      if (side === "left" || sideways) {
+        along.set(sideways ? 1 : 0, 0, sideways ? 0 : -1).applyQuaternion(camera.quaternion).setY(0);
         if (along.lengthSq() < 1e-6) continue; // looking straight up or down
-        along.normalize().applyQuaternion(this.rig.quaternion).multiplyScalar(name === "forward" ? STEP : -STEP);
-        this.steps.push({ along, start: now, done: 0 });
+        along.normalize().applyQuaternion(this.rig.quaternion).multiplyScalar(sign * STEP);
       }
+      this.steps.push({ along, start: now, done: 0 });
     }
     for (const step of this.steps) {
       const t = Math.min(1, (now - step.start) / GLIDE);
