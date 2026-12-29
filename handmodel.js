@@ -6,12 +6,21 @@ import * as THREE from "three";
 // A flat right hand, palm down, fingers ahead, in metres: [x, y, z, thickness].
 const WRIST = [0, 0, 0, 0.0165];
 const FINGERS = {
-  thumb: [[-0.022, -0.012, -0.024, 0.0155], [-0.045, -0.018, -0.056, 0.0122], [-0.062, -0.02, -0.086, 0.0105], [-0.074, -0.021, -0.11, 0.0082]],
-  index: [[-0.026, 0, -0.096, 0.0108], [-0.031, 0, -0.135, 0.0089], [-0.034, 0, -0.16, 0.0081], [-0.036, 0, -0.181, 0.0066]],
-  middle: [[-0.003, 0.002, -0.1, 0.011], [-0.003, 0.002, -0.144, 0.0091], [-0.003, 0.002, -0.172, 0.0083], [-0.003, 0.002, -0.194, 0.0067]],
-  ring: [[0.018, 0, -0.094, 0.0103], [0.022, 0, -0.134, 0.0085], [0.025, 0, -0.16, 0.0078], [0.027, 0, -0.182, 0.0064]],
-  pinky: [[0.036, -0.004, -0.083, 0.0092], [0.044, -0.004, -0.114, 0.0074], [0.049, -0.004, -0.133, 0.0068], [0.053, -0.004, -0.153, 0.0056]],
+  thumb: [[-0.022, -0.01, -0.024, 0.0138], [-0.045, -0.018, -0.056, 0.0127], [-0.062, -0.02, -0.086, 0.0113], [-0.074, -0.021, -0.11, 0.0088]],
+  index: [[-0.026, 0, -0.096, 0.0112], [-0.031, 0, -0.135, 0.0099], [-0.034, 0, -0.16, 0.009], [-0.036, 0, -0.181, 0.0075]],
+  middle: [[-0.003, 0.002, -0.1, 0.0114], [-0.003, 0.002, -0.144, 0.0101], [-0.003, 0.002, -0.172, 0.0092], [-0.003, 0.002, -0.194, 0.0077]],
+  ring: [[0.018, 0, -0.094, 0.0108], [0.022, 0, -0.134, 0.0095], [0.025, 0, -0.16, 0.0087], [0.027, 0, -0.182, 0.0073]],
+  pinky: [[0.036, -0.004, -0.083, 0.0098], [0.044, -0.004, -0.114, 0.0084], [0.049, -0.004, -0.133, 0.0077], [0.053, -0.004, -0.153, 0.0065]],
 };
+// The palm and the start of the forearm, as lines from one [x, y, z, thickness] to another.
+const PALM = [
+  [[-0.012, -0.001, 0.07, 0.0175], [-0.01, 0, 0, 0.0155]], [[0.012, -0.001, 0.07, 0.0175], [0.01, 0, 0, 0.0155]], // forearm
+  [[-0.012, 0, 0, 0.0145], FINGERS.index[0]], [[-0.004, 0.001, 0, 0.0145], FINGERS.middle[0]],
+  [[0.005, 0.001, 0, 0.0145], FINGERS.ring[0]], [[0.012, -0.001, 0, 0.014], FINGERS.pinky[0]],
+  [[-0.01, -0.004, -0.004, 0.0135], FINGERS.thumb[0]],
+  [[-0.016, -0.009, -0.024, 0.0125], [-0.03, -0.009, -0.052, 0.0125]], // the pad below the thumb
+  [[0.016, -0.008, -0.02, 0.0115], [0.029, -0.006, -0.058, 0.0105]], // and the one across from it
+];
 const PARTS = ["phalanx-proximal", "phalanx-intermediate", "phalanx-distal", "tip"];
 const THUMB_PARTS = ["metacarpal", "phalanx-proximal", "phalanx-distal", "tip"];
 const NAMES = Object.keys(FINGERS);
@@ -30,12 +39,14 @@ const melt = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; retu
 
 // Distance from a point to bone b's middle line. Leaves how thick the bone is there in `thick`.
 let thick = 0;
-const LINES = FROM.map((from, b) => {
-  const a = flat[from], d = flat[b + 1].map((v, i) => v - a[i]);
+const line = (a, end) => {
+  const d = end.map((v, i) => v - a[i]);
   return [...a, ...d, d[0] ** 2 + d[1] ** 2 + d[2] ** 2];
-});
-function toBone(x, y, z, b) {
-  const l = LINES[b], px = x - l[0], py = y - l[1], pz = z - l[2];
+};
+const LINES = FROM.map((from, b) => line(flat[from], flat[b + 1]));
+const PALM_LINES = PALM.map(([a, end]) => line(a, end));
+function toBone(x, y, z, l) {
+  const px = x - l[0], py = y - l[1], pz = z - l[2];
   const t = Math.min(1, Math.max(0, (px * l[4] + py * l[5] + pz * l[6]) / l[8]));
   const ex = px - t * l[4], ey = py - t * l[5], ez = pz - t * l[6];
   thick = l[3] + l[7] * t;
@@ -45,15 +56,14 @@ function toBone(x, y, z, b) {
 // How far a point is outside the skin.
 function skin(x, y, z) {
   let palm = 1, all = 1;
-  for (let b = 0; b < BONES; b += 4) {
-    palm = melt(palm, toBone(x, y, z, b) - thick, 0.012);
-  }
+  for (const l of PALM_LINES) palm = melt(palm, toBone(x, y, z, l) - thick, 0.008);
   for (let f = 0; f < BONES; f += 4) {
     let finger = 1;
-    for (let b = f + 1; b < f + 4; b++) finger = melt(finger, toBone(x, y, z, b) - thick, 0.003);
+    // Hardly melted: melting bones that lie in line makes a knob at every joint.
+    for (let b = f + 1; b < f + 4; b++) finger = melt(finger, toBone(x, y, z, LINES[b]) - thick, 0.0008);
     all = melt(all, finger, 0.003); // fingers stay apart
   }
-  return melt(all, palm, 0.009);
+  return melt(all, palm, 0.01);
 }
 
 function slope(x, y, z) {
@@ -64,7 +74,7 @@ function slope(x, y, z) {
 
 // The skin as triangles (surface nets), each corner tied to the bones it moves with.
 function makeShape() {
-  const low = [-0.096, -0.044, -0.212], size = [0.17, 0.07, 0.242].map((s) => Math.ceil(s / GRID));
+  const low = [-0.096, -0.044, -0.212], size = [0.17, 0.07, 0.274].map((s) => Math.ceil(s / GRID));
   const [nx, ny, nz] = size;
   const at = (i, j, k) => i + nx * (j + ny * k);
   const far = new Float32Array(nx * ny * nz);
@@ -114,11 +124,14 @@ function makeShape() {
   return { position, normal, index, bones, weights };
 }
 
-// The four bones that hold a point most: those of the nearest finger, and the palm.
+// The four bones that hold a point most: those of the nearest finger, and the palm. Towards the
+// forearm the middle one takes over, as bones fanning out from the wrist would spread it like a skirt.
 function tie(p, bones, weights) {
-  const near = Array.from({ length: BONES }, (_, b) => { const d = toBone(p.x, p.y, p.z, b); return { b, off: d - thick, d: d / thick }; });
+  const near = Array.from({ length: BONES }, (_, b) => { const d = toBone(p.x, p.y, p.z, LINES[b]); return { b, off: d - thick, d: d / thick }; });
   const finger = near.reduce((a, c) => (c.b % 4 && c.off < a.off ? c : a), { off: 1 }).b >> 2;
-  const held = near.filter(({ b }) => b >> 2 === finger || b % 4 === 0).map(({ b, d }) => ({ b, w: Math.max(d, 0.2) ** -8 }))
+  const arm = THREE.MathUtils.smoothstep(p.z, -0.045, -0.002);
+  const held = near.filter(({ b }) => b >> 2 === finger || b % 4 === 0)
+    .map(({ b, d }) => ({ b, w: Math.max(d, 0.35) ** -5 * (1 - arm) + (b === KNUCKLE.middle - 1 ? arm * 400 : 0) }))
     .sort((a, c) => c.w - a.w).slice(0, 4);
   const sum = held.reduce((a, { w }) => a + w, 0);
   bones.push(...held.map(({ b }) => b));
@@ -130,7 +143,9 @@ const VERTEX = `
   attribute vec4 bone;
   attribute vec4 weight;
   varying vec3 vNormal, vUp, vEye;
+  varying float vCuff;
   void main() {
+    vCuff = position.z;
     mat4 m = bones[int(bone.x)] * weight.x + bones[int(bone.y)] * weight.y + bones[int(bone.z)] * weight.z + bones[int(bone.w)] * weight.w;
     vec4 seen = modelViewMatrix * (m * vec4(position, 1.0));
     vNormal = normalMatrix * (mat3(m) * normal);
@@ -138,15 +153,26 @@ const VERTEX = `
     vEye = -seen.xyz;
     gl_Position = projectionMatrix * seen;
   }`;
+// The scene can only cover what is drawn solid, and only what is drawn on top of it can be blended
+// with it. So the first drawing leaves out the last pixel of the outline and the fading wrist, and
+// the second draws those, part see-through. That smooths the edges without the cost of antialiasing.
 const FRAGMENT = `
   uniform vec3 colour;
   uniform float opacity;
+  uniform bool onTop;
   varying vec3 vNormal, vUp, vEye;
+  varying float vCuff;
   void main() {
     vec3 n = normalize(vNormal);
     float facing = max(dot(n, normalize(vEye)), 0.0);
-    float light = 0.42 + 0.33 * dot(n, vUp) + 0.45 * facing * facing;
-    gl_FragColor = vec4(colour * light + colour * 0.3 * pow(1.0 - facing, 4.0), opacity);
+    float turned = facing * facing;
+    float edge = clamp((turned - 0.02) / clamp(fwidth(turned) * 1.5, 0.0001, 0.25), 0.0, 1.0); // capped, or thin fingers would vanish
+    float cover = edge * (1.0 - smoothstep(0.004, 0.05, vCuff));
+    if (onTop ? cover <= 0.0 : cover < 1.0) discard;
+    float up = 0.5 + 0.5 * dot(n, vUp);
+    vec3 light = mix(vec3(0.4, 0.38, 0.42), vec3(1.05, 1.06, 1.08), up) * (0.3 + 0.7 * turned);
+    vec3 rim = vec3(0.26, 0.29, 0.33) * pow(1.0 - facing, 4.0) * (0.3 + 0.7 * up);
+    gl_FragColor = vec4(colour * (light + rim), cover < 1.0 ? cover : opacity);
     #include <colorspace_fragment>
   }`;
 const GHOST = 0.3; // how strongly a hand shows where the scene hides it
@@ -188,7 +214,7 @@ class HandModel {
     this.parts = [[-1, 1], [1003.5, GHOST]].map(([order, opacity]) => {
       const part = new THREE.Mesh(g, new THREE.ShaderMaterial({
         vertexShader: VERTEX, fragmentShader: FRAGMENT, transparent: true, depthWrite: true, toneMapped: false,
-        uniforms: { ...uniforms, bones: { value: this.matrices }, opacity: { value: opacity } },
+        uniforms: { ...uniforms, bones: { value: this.matrices }, opacity: { value: opacity }, onTop: { value: order > 0 } },
       }));
       part.renderOrder = order; // the second is above the menu, so that a pointing hand isn't behind it
       part.frustumCulled = false;
@@ -267,7 +293,7 @@ export class VirtualHands {
     if (!this.models) return;
     this.hide();
     if (!this.on || !frame?.fillPoses) return;
-    this.colour.value.setRGB(0.33, 0.38, 0.45);
+    this.colour.value.setRGB(0.4, 0.48, 0.59);
     // Never darker than this, or hands couldn't be seen at night.
     if (tint) { const c = this.colour.value; c.r *= Math.max(tint.r, 0.2); c.g *= Math.max(tint.g, 0.22); c.b *= Math.max(tint.b, 0.3); }
     for (const { hand, handedness } of session.inputSources) {
