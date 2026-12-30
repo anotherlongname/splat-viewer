@@ -1,8 +1,8 @@
 // Keeps a copy of the viewer so it opens with no network. scripts/build_standalone.py
 // fills in the file list and a version made from the files' contents. A new version is
 // saved whole before it replaces the old one, and shows from the next time the page opens.
-const VERSION = "a8966c5c1b52";
-const FILES = ["./", "LICENSES.txt", "ambience.js", "fireflies.js", "handmodel.js", "hands.js", "hands/left.glb", "hands/right.glb", "icon-192.png", "icon-512.png", "lib/postprocessing/Pass.js", "lib/spark.module.min.js", "lib/three.core.min.js", "lib/three.module.min.js", "library.js", "looks.js", "main.js", "manifest.webmanifest", "menu.js", "picture.js", "quality.js"];
+const VERSION = "fd9aa92f4052";
+const FILES = ["./", "LICENSES.txt", "ambience.js", "fireflies.js", "handmodel.js", "hands.js", "hands/left.glb", "hands/right.glb", "icon-192.png", "icon-512.png", "lib/postprocessing/Pass.js", "lib/spark.module.min.js", "lib/three.core.min.js", "lib/three.module.min.js", "library.js", "looks.js", "main.js", "manifest.webmanifest", "menu.js", "picture.js", "quality.js", "travel.js"];
 const PREFIX = "splat-viewer-app-";
 const home = new URL("./", self.location).href;
 

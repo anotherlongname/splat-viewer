@@ -10,6 +10,7 @@ import { LOOKS, MISTS, after, findLook, findMist } from "./looks.js";
 import { Menu, facts } from "./menu.js";
 import { canTakePicture, takePicture } from "./picture.js";
 import { Quality } from "./quality.js";
+import { Travel } from "./travel.js";
 
 // Each scene's .json levels it, scales it to metres and puts the ground at y = 0.
 const EYE_HEIGHT = 1.6;
@@ -137,7 +138,7 @@ const eye = new THREE.Vector3();
 
 const NO_SEATS = [{ name: "Start", position: [0, 0, 0], facing: 0 }];
 let entries = []; // every scene that can be opened
-let current = null; // the open scene: { entry, spark, mesh, generators, wantsPicture }
+let current = null; // the open scene: { entry, spark, mesh, generators, places, place, settings, wantsPicture }
 let loading = null; // the entry being opened
 let said = { message: "", progress: 0 }; // about loading; shown on the page and in the menu
 let seats = NO_SEATS;
@@ -148,6 +149,8 @@ const sound = new Sound();
 const buttons = new Buttons();
 const hands = new Hands(rig);
 const virtualHands = new VirtualHands(rig);
+const ways = new Travel(scene, rig, camera, hands, (to) => travel(to));
+let travelling = false;
 const version = document.getElementById("version").textContent; // filled in by build_standalone.py
 const menu = new Menu(rig, hands, {
   getState: () => ({
@@ -156,7 +159,7 @@ const menu = new Menu(rig, hands, {
     looks: LOOKS.map((look) => ({
       label: look.name, on: look === ambience?.look, act: () => { setLook(look); showButtons(); },
     })),
-    settings: Object.keys(actions).filter((name) => name !== "look") // each look has its own button
+    settings: Object.keys(actions).filter((name) => name !== "look" && labels()[name]) // each look has its own button
       .map((name) => ({ label: labels()[name], act: () => act(name) }))
       .concat({ label: virtualHands.on ? "Virtual hands on" : "Virtual hands off", act: () => { virtualHands.toggle(); menu.changed(); } }),
   }),
@@ -172,6 +175,7 @@ function setLook(look, mist = ambience?.mist) {
   remember(current.entry.name, { look: look.id, mist: mist.id });
 }
 const actions = {
+  place() { if (current?.places.length) travel((current.place + 1) % current.places.length); },
   seat() {
     if (!current) return;
     seat = (seat + 1) % seats.length;
@@ -194,10 +198,11 @@ const actions = {
   },
 };
 const byButton = { A: "seat", B: "look", X: "sound", Y: "quality" };
-const byKey = { KeyC: "seat", KeyN: "look", KeyG: "mist", KeyF: "fireflies", KeyM: "sound", KeyB: "quality" };
+const byKey = { KeyP: "place", KeyC: "seat", KeyN: "look", KeyG: "mist", KeyF: "fireflies", KeyM: "sound", KeyB: "quality" };
 
 // What each button says, on the page and in the menu.
 const labels = () => ({
+  place: current?.places.length ? `Place: ${current.places[current.place].name}` : "", // most scenes have only one
   seat: `Seat: ${seats[seat].name}`,
   look: `Look: ${(ambience?.look ?? LOOKS[0]).name}`,
   mist: (ambience?.mist ?? MISTS[0]).name,
@@ -206,7 +211,11 @@ const labels = () => ({
   sound: sound.on ? "Sound on" : "Sound off",
 });
 function showButtons() {
-  for (const [name, label] of Object.entries(labels())) document.getElementById(`b-${name}`).textContent = label;
+  for (const [name, label] of Object.entries(labels())) {
+    const button = document.getElementById(`b-${name}`);
+    button.textContent = label;
+    button.hidden = !label;
+  }
   menu.changed();
 }
 function act(name) { actions[name](); showButtons(); }
@@ -215,11 +224,19 @@ for (const name of Object.keys(actions)) {
 }
 addEventListener("keydown", (e) => { if (!e.repeat && byKey[e.code]) act(byKey[e.code]); });
 addEventListener("click", () => sound.unlock());
+// On the page, a click on a marker goes there. Dragging looks around.
+let pressedAt = null;
+renderer.domElement.addEventListener("pointerdown", (e) => { pressedAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener("pointerup", (e) => {
+  if (!pressedAt || renderer.xr.isPresenting || loading || Math.hypot(e.clientX - pressedAt[0], e.clientY - pressedAt[1]) > 5) return;
+  ways.click((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2);
+});
 
 renderer.setAnimationLoop((_time, xrFrame) => {
   frames++;
   const tick = performance.now();
-  ambience?.update((tick - lastFrame) / 1000, camera.getWorldPosition(eye));
+  const dt = (tick - lastFrame) / 1000;
+  ambience?.update(dt, camera.getWorldPosition(eye));
   sound.hear(camera);
   lastFrame = tick;
   if (renderer.xr.isPresenting) {
@@ -229,7 +246,7 @@ renderer.setAnimationLoop((_time, xrFrame) => {
     }
     // The head position is known only once the headset has reported it.
     if (needsSeat && xrFrame?.getViewerPose(renderer.xr.getReferenceSpace())) {
-      if (camera.position.y !== 0) { sitAt(rig, camera, seats[seat]); hands.steps = []; needsSeat = false; }
+      if (camera.position.y !== 0) { sitAt(rig, camera, seats[seat]); ways.around(seats[seat]); hands.steps = []; needsSeat = false; }
     }
     xr.updateControllers(camera);
     if (hands.move(xrFrame, renderer.xr.getReferenceSpace(), renderer.xr.getSession(), camera, !menu.isOpen && !loading)) menu.toggle(camera);
@@ -242,6 +259,7 @@ renderer.setAnimationLoop((_time, xrFrame) => {
       camera.position.set(0, EYE_HEIGHT, 0);
       camera.quaternion.identity();
       sitAt(rig, camera, seats[seat]);
+      ways.around(seats[seat]);
       needsSeat = false;
     }
     controls.update(camera);
@@ -252,6 +270,11 @@ renderer.setAnimationLoop((_time, xrFrame) => {
       lastFps = now;
     }
   }
+  const session = renderer.xr.isPresenting ? renderer.xr.getSession() : null;
+  ways.update(dt, camera.getWorldPosition(eye), {
+    session, frame: xrFrame, space: session && renderer.xr.getReferenceSpace(),
+    allowed: !menu.isOpen && !loading && !travelling && !needsSeat, hidden: needsSeat || quality.windowOpen,
+  });
   // Not renderer.xr.getCamera(): until render() runs, that still holds the head's place in the
   // room, without the seat. This one is a frame behind, which is close enough.
   quality.hold(camera, ambience?.fading);
@@ -267,7 +290,7 @@ addEventListener("resize", () => {
 });
 
 // Options that are about one scene, so they go no further than the scene the link opens.
-const SCENE_OPTIONS = ["seat", "light", "mist", "fireflies", "sound"];
+const SCENE_OPTIONS = ["place", "seat", "light", "mist", "fireflies", "sound"];
 function linkTo(name) {
   const next = new URLSearchParams(location.search); // keep any tuning options
   for (const option of SCENE_OPTIONS) next.delete(option);
@@ -367,7 +390,7 @@ async function listAgain(replaced) {
     const old = entries.find((o) => o.name === e.name && o.saved === e.saved);
     if (!old) return e;
     if (old.saved && old.name === replaced) {
-      Object.assign(old, { bytes: undefined, splats: undefined, credit: undefined, picture: undefined, described: false });
+      Object.assign(old, { bytes: undefined, splats: undefined, credit: undefined, places: undefined, picture: undefined, described: false });
     }
     return old;
   });
@@ -386,14 +409,16 @@ function say(message, progress = 0) {
 
 // Free everything the open scene holds. Its SparkRenderer goes too: that ends its workers and
 // frees the merged splats, sort order and textures that Spark would otherwise keep.
-async function close() {
+// `keepSound` lets it play on while travelling to a place that sounds the same.
+async function close(keepSound = false) {
   if (!current) return;
   const { spark, mesh, generators } = current;
   current = null;
+  ways.clear();
   scene.remove(mesh, spark);
   ambience?.close(); // missing if the scene failed halfway
   ambience = undefined;
-  sound.release();
+  if (!keepSound) sound.release();
   const released = quality.release();
   spark.dispose();
   mesh.rgbaDisplaceEdits?.sdfTexture.dispose(); // made for the lamps; Spark forgets this one
@@ -437,15 +462,19 @@ async function loadSplats(source, name) {
   }
 }
 
+// A sound that comes from somewhere has another direction in each place.
+const soundsAlike = (a, b) => JSON.stringify(a.sounds ?? {}) === JSON.stringify(b.sounds ?? {})
+  && !Object.keys({ ...a.soundPlaces, ...b.soundPlaces }).length;
+
 // Open a scene in place of the current one. If it throws and `current` is still set, the old
 // scene was never touched.
 async function open(entry, options) {
   const { name } = entry;
   say(`Opening ${name}…`);
-  const source = await openScene(entry);
-  await close();
+  const source = await openScene(entry, options.place);
+  await close(travelling && current?.entry === entry && soundsAlike(current.settings, source.settings));
   showCredit(source.credit);
-  const mesh = await loadSplats(source, name);
+  const mesh = await loadSplats(source, name).catch((e) => { sound.release(); throw e; });
   try {
     await show(entry, source, mesh, options);
   } catch (e) {
@@ -467,8 +496,9 @@ async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist
   const spark = makeSpark(mesh.numSplats);
   const generators = new Set();
   mesh.onFrame = () => { generators.add(mesh.generator); };
-  current = { entry, spark, mesh, generators, wantsPicture: false };
-  const { settings } = source;
+  const { settings, places = [], place = 0, markers = [] } = source;
+  current = { entry, spark, mesh, generators, places, place, settings, wantsPicture: false };
+  ways.use(markers);
   seats = settings.seats?.length ? settings.seats : NO_SEATS;
   seat = findSeat(seats, wantedSeat);
   ambience = new Ambience(scene, spark, mesh, settings);
@@ -485,7 +515,7 @@ async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist
   needsSeat = true;
   scene.add(spark, mesh);
   entry.splats ??= mesh.numSplats;
-  say(`${name}: ${mesh.numSplats.toLocaleString()} splats${note}`);
+  say(`${name}: ${places.length ? `${places[place].name}, ` : ""}${mesh.numSplats.toLocaleString()} splats${note}`);
   const mine = current;
   quality.pick(new THREE.Vector3(0, EYE_HEIGHT, 0)).then((picked) => { if (picked) mine.wantsPicture = true; }).catch((e) => {
     console.error("background quality", e);
@@ -493,14 +523,40 @@ async function show(entry, source, mesh, { seat: wantedSeat, look, evening, mist
   });
 }
 
+const optionsNow = () => ({
+  place: { index: current.place, name: current.places[current.place]?.name },
+  seat: { index: seat, name: seats[seat].name },
+  look: ambience.look.id, mist: ambience.mist.id, fireflies: ambience.firefliesOn, sound: sound.on,
+});
+
+// Go to another place of the open scene, in the dark, with everything else as it was.
+async function travel(to) {
+  if (!current || loading || travelling || to === current.place) return;
+  const { entry, places } = current;
+  const place = { index: to, name: places[to].name };
+  travelling = true;
+  try {
+    await ways.fade(true, place.name);
+    if (loading || current?.entry !== entry) return; // another scene was chosen meanwhile
+    if (await switchTo(entry, { ...optionsNow(), place, seat: null })) {
+      remember(entry.name, { place, seat: { index: seat, name: seats[seat].name } });
+    }
+    // Come back when the splats are sorted for the new seat, or the first look is full of holes.
+    const late = performance.now() + 6000;
+    while (current && performance.now() < late && (needsSeat || !canTakePicture(current.spark, current.mesh, seats[seat]))) {
+      await new Promise((done) => setTimeout(done, 30));
+    }
+  } finally {
+    travelling = false;
+    ways.fade(false);
+  }
+}
+
 // The only way scenes are opened. One at a time; gives whether the scene opened.
 async function switchTo(entry, options = recall(entry.name), keepAddress = false) {
   if (loading) return false;
   loading = entry;
-  const before = current && {
-    entry: current.entry,
-    options: { seat: { index: seat, name: seats[seat].name }, look: ambience.look.id, mist: ambience.mist.id, fireflies: ambience.firefliesOn, sound: sound.on },
-  };
+  const before = current && { entry: current.entry, options: optionsNow() };
   let opened = false;
   try {
     await open(entry, options);
@@ -511,10 +567,10 @@ async function switchTo(entry, options = recall(entry.name), keepAddress = false
   } catch (e) {
     console.error(e);
     let message = e.message;
-    if (!current && before && before.entry !== entry) {
+    if (!current && before && (before.entry !== entry || travelling)) {
       try {
         await open(before.entry, before.options);
-        message += ` Went back to ${before.entry.name}.`;
+        message += ` Went back to ${travelling ? before.options.place.name : before.entry.name}.`;
       } catch (again) {
         console.error(again);
         message += ` ${before.entry.name} didn't open again either. Choose another scene.`;
@@ -541,10 +597,11 @@ function makePicture(from) {
   // Outside the VR frame, which is also where Spark draws to its own textures.
   setTimeout(async () => {
     if (current !== from) return;
-    if (needsSeat || ambience.fading || !canTakePicture(spark, mesh, seats[seat])) { from.wantsPicture = true; return; }
+    if (needsSeat || travelling || ways.dark > 0 || ambience.fading || !canTakePicture(spark, mesh, seats[seat])) { from.wantsPicture = true; return; }
     try {
       menu.panel.visible = menu.beam.visible = false;
       virtualHands.hide(); // until the next frame
+      ways.group.visible = ways.beam.visible = false; // as well
       const taken = takePicture(renderer, scene, spark, seats[seat]); // draws before it first waits
       menu.panel.visible = true;
       await savePicture(entry, await taken);
@@ -570,6 +627,7 @@ async function describeAll(quick = false) {
 // What a link asks for wins over what the scene remembers.
 function linkOptions() {
   const options = {};
+  if (params.has("place")) { options.place = params.get("place"); options.seat = null; }
   if (params.has("seat")) options.seat = params.get("seat");
   if (params.has("light")) { // a look's id, or "evening" from before there were looks
     options.look = params.get("light");
@@ -600,7 +658,7 @@ async function start() {
 
 // For tuning from the console.
 window.viewer = {
-  renderer, scene, camera, rig, quality, sound, menu, virtualHands,
+  renderer, scene, camera, rig, quality, sound, menu, virtualHands, ways, travel,
   get spark() { return current?.spark; },
   get mesh() { return current?.mesh; },
   get ambience() { return ambience; },

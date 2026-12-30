@@ -109,6 +109,7 @@ export class Sound {
   // Change to another scene's sounds. One AudioContext serves them all, because a new one
   // could need another click before it plays.
   // `places` says where in the scene a sound comes from; one without a place is all around.
+  // Tracks that release() kept go on playing.
   use(names = {}, read, places = {}) {
     this.places = places; // { day, evening } -> [x, y, z]
     this.names = names; // { day, evening } -> sound name

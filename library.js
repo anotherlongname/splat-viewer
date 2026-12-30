@@ -1,5 +1,7 @@
 // Where scenes come from: the PC server's folder, or scene files saved in this browser.
 // A scene file is a zip made by scripts/pack_scene.py. It never leaves the device.
+import { findSeat } from "./ambience.js";
+
 const STORE = "splat-viewer-scenes";
 // Pictures and facts about the scenes, kept apart so that STORE holds nothing but scene files.
 // Losing this store loses no scene: everything in it can be made again.
@@ -45,6 +47,21 @@ function check(placement, settings) {
     || !(settings.seats ?? []).every((s) => numbers(s?.position, 3) && Number.isFinite(s.facing))
     || !(settings.lamps ?? []).every((l) => numbers(l?.position, 3) && numbers(l.color, 3))) {
     throw new Error("That scene file is damaged.");
+  }
+}
+
+// A file can hold several places of one scene. Each has its own splats, seats and lamps, and `markers`
+// that say where the others are, seen from it. The first place is also given the way a file with only
+// one has it, so that older viewers open that.
+const placesOf = (info) => (info.places?.length > 1 ? info.places : []);
+
+function checkAll(info, files) {
+  check(info.placement, info.settings ?? {});
+  const places = placesOf(info);
+  for (const { name, splat, placement, settings, markers } of places) {
+    check(placement, settings ?? {});
+    if (typeof name !== "string" || !files.has(splat)
+      || !(markers ?? []).every((m) => places[m?.to] && numbers(m.position, 3))) throw new Error("That scene file is damaged.");
   }
 }
 
@@ -125,7 +142,7 @@ export async function describe(entry, quick = false) {
 
 async function learn(entry, blob, scene) {
   const { info, files } = scene ?? await readScene(blob);
-  const facts = { bytes: blob.size, splats: await countSplats(files.get(info.splat).stream()), credit: info.credit };
+  const facts = { bytes: blob.size, splats: await countSplats(files.get(info.splat).stream()), credit: info.credit, places: placesOf(info).length };
   Object.assign(entry, facts);
   const extras = await caches.open(EXTRAS);
   await extras.put(extraKey("facts", entry), new Response(JSON.stringify(facts)));
@@ -149,7 +166,7 @@ async function forgetExtras(entry) {
 export async function saveScene(file) {
   if (!canSave) throw new Error("This browser can't save scenes on this address.");
   const scene = await readScene(file);
-  check(scene.info.placement, scene.info.settings ?? {});
+  checkAll(scene.info, scene.files);
   // Ask the browser not to clear the scene when space runs low. It may refuse.
   await navigator.storage?.persist?.();
   try {
@@ -192,18 +209,26 @@ async function readAll(blob, onProgress) {
 
 // Both kinds give the same thing: the scene's extras, and `splat`, which gets what SplatMesh
 // should load. The splats aren't read until then, so the old scene can be freed first.
-export async function openScene(entry) {
-  const source = await (entry.saved ? openSaved(entry) : openFromServer(entry));
+// `place` is which of the scene's places, as findSeat() takes it.
+export async function openScene(entry, place) {
+  const source = await (entry.saved ? openSaved(entry, place) : openFromServer(entry));
   check(source.placement, source.settings);
   return source;
 }
 
-async function openSaved(entry) {
+async function openSaved(entry, wanted) {
   const { info, files } = await readScene(await savedFile(entry.name));
+  const places = placesOf(info);
+  if (places.length) checkAll(info, files);
+  const place = findSeat(places, wanted);
+  const at = places[place] ?? info;
   return {
-    splat: async (onProgress) => ({ fileBytes: await readAll(files.get(info.splat), onProgress), fileName: info.splat }),
-    placement: info.placement,
-    settings: info.settings ?? {},
+    splat: async (onProgress) => ({ fileBytes: await readAll(files.get(at.splat), onProgress), fileName: at.splat }),
+    placement: at.placement,
+    settings: at.settings ?? {},
+    places: places.map(({ name }) => ({ name })),
+    place,
+    markers: places.length ? (at.markers ?? []).map((m) => ({ ...m, name: places[m.to].name })) : [],
     credit: info.credit,
     sound: async (file) => files.get(`sounds/${file}.ogg`)?.arrayBuffer(),
   };
@@ -228,7 +253,7 @@ async function openFromServer({ name }) {
   };
 }
 
-// Each scene's last seat, look, mist and sound: { seat: { index, name }, look, mist, sound }, or
+// Each scene's last place, seat, look, mist and sound: { seat: { index, name }, look, mist, sound }, or
 // { evening } from before there were looks. Only what
 // was changed by hand is kept, so an option in a link is never remembered.
 const memoryKey = (name) => `splat-viewer-scene:${name}`;

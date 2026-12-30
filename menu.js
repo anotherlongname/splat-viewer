@@ -14,9 +14,9 @@ const PER_PAGE = 6;
 const CARD = { w: 368, h: 334, gap: 18, top: 104, picture: 230 };
 const FONT = "system-ui, sans-serif";
 
-export function facts({ splats, bytes }) {
+export function facts({ splats, bytes, places }) {
   const size = bytes && (bytes < 1e7 ? (bytes / 1e6).toFixed(1) : Math.round(bytes / 1e6));
-  return [splats && `${splats.toLocaleString()} splats`, size && `${size} MB`].filter(Boolean).join(" · ");
+  return [places ? `${places} places` : splats && `${splats.toLocaleString()} splats`, size && `${size} MB`].filter(Boolean).join(" · ");
 }
 
 export class Menu {
@@ -238,7 +238,9 @@ export class Menu {
     }
     const usable = Boolean(current && !loading);
     looks.forEach(({ label, act, on }, i) => button(label, 30 + i * 231, 902, 216, act, usable, on));
-    settings.forEach(({ label, act }, i) => button(label, 30 + (i % 3) * 385, 984 + Math.floor(i / 3) * 82, 370, act, usable));
+    const across = settings.length > 6 ? 4 : 3; // a scene with several places has one more
+    const wide = (WIDTH - 60 - 15 * (across - 1)) / across;
+    settings.forEach(({ label, act }, i) => button(label, 30 + (i % across) * (wide + 15), 984 + Math.floor(i / across) * 82, wide, act, usable));
     button("Exit VR", 200, 20, 170, this.onExit); // far from Close, so that neither is hit by mistake
     this.texture.needsUpdate = true;
   }
