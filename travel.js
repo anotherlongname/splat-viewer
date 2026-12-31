@@ -1,5 +1,6 @@
 // Travel between the places of one scene file. Each other place has a marker near the seat, in the
-// direction where it really is. Point at one and pull the right trigger, or pinch. The view goes dark
+// direction where it really is. They stay out of the view until a pinch or the right trigger calls them
+// up, and fade when left alone. Point at one and pull the right trigger, or pinch. The view goes dark
 // while the next place loads, because only one fits in the headset's memory at a time.
 import * as THREE from "three";
 import { isHand } from "./hands.js";
@@ -8,8 +9,8 @@ const AWAY = 2.2; // metres from the seat to its markers
 const HEIGHT = 0.95; // metres above the ground: below the eyes, so they don't cover the view
 const APART = THREE.MathUtils.degToRad(20); // at least this between two markers, or their names would overlap
 const HIT = THREE.MathUtils.degToRad(6); // how close to a marker counts as pointing at it
-const HINT = THREE.MathUtils.degToRad(20); // and how close shows its name
-const NAMES_FOR = 8; // seconds that the names show after sitting down
+const STAY = 2.5; // seconds that markers stay after the last pinch or pull, or after pointing at one
+const AT_MOST = 10; // but no longer than this after the last pinch or pull, in case a resting hand points at one
 const FADE = 0.35; // seconds
 const LABEL = { w: 1024, h: 224, metres: 0.6 };
 const BLUE = 0x9fd0ff;
@@ -51,17 +52,17 @@ const EDGE = "float inside(float d, float px) { return clamp(0.5 + d / px, 0.0, 
 const RING = 0.056; // metres from the middle of a marker to the edge of its plane
 
 const ringShader = {
-  uniforms: { color: { value: new THREE.Color(BLUE) } },
+  uniforms: { color: { value: new THREE.Color(BLUE) }, shown: { value: 0 } }, // every ring shares these
   vertexShader: PLANE,
   fragmentShader: `${EDGE}
-    uniform vec3 color; uniform float opacity; varying vec2 at;
+    uniform vec3 color; uniform float opacity, shown; varying vec2 at;
     void main() {
       float r = length(at) * ${2 * RING}, px = max(fwidth(r), 1e-5);
       float blue = inside(r - 0.028, px) * inside(0.045 - r, px) * opacity;
       float dark = inside(r - 0.022, px) * inside(0.051 - r, px) * 0.45; // so it shows on a bright scene
       float a = blue + dark * (1.0 - blue);
       if (a <= 0.0) discard;
-      gl_FragColor = vec4(mix(vec3(0.007), color, blue / a), a);
+      gl_FragColor = vec4(mix(vec3(0.007), color, blue / a), a * shown);
       #include <colorspace_fragment>
     }`,
 };
@@ -125,7 +126,6 @@ function part(geometry, order, shader, opacity) {
   return mesh;
 }
 const setOpacity = (mesh, opacity) => { mesh.material.uniforms.opacity.value = opacity; };
-const opacityOf = (mesh) => mesh.material.uniforms.opacity.value;
 
 function drop(mesh) {
   for (const child of [...mesh.children]) drop(child);
@@ -167,10 +167,10 @@ export class Travel {
     this.beam = part(new THREE.PlaneGeometry(1, 1), 903, beamShader, 0.7);
     this.beam.visible = false;
     rig.add(this.beam);
-    this.held = true; // whether the trigger was down last time
-    this.began = null;
+    this.down = new Set(["trigger"]); // what was pressed last time
     this.pinch = null; // a pinch that began on a marker: { side, to }
-    this.shown = 0; // seconds since the viewer sat down
+    this.shown = 0; // how far the markers have faded in
+    this.quiet = this.since = Infinity; // seconds since they were last used, and since the last pinch or pull
 
     this.dark = 0;
     this.wanted = 0;
@@ -193,7 +193,7 @@ export class Travel {
     this.clear();
     this.markers = markers.map(({ to, name, position }) => {
       const spot = part(new THREE.PlaneGeometry(2 * RING, 2 * RING), 901, ringShader, SOFT);
-      const words = part(new THREE.PlaneGeometry(LABEL.metres, (LABEL.metres * LABEL.h) / LABEL.w).translate(0, 0.145, 0), 902, wordShader(label(name)), 1);
+      const words = part(new THREE.PlaneGeometry(LABEL.metres, (LABEL.metres * LABEL.h) / LABEL.w).translate(0, 0.145, 0), 902, wordShader(label(name)), 0);
       this.group.add(spot, words);
       return { to, position, spot, name: words };
     });
@@ -214,6 +214,7 @@ export class Travel {
       name.position.copy(spot.position);
     });
     this.shown = 0;
+    this.quiet = this.since = Infinity;
   }
 
   // Go dark and say where to, or come back. Resolves when done.
@@ -298,37 +299,48 @@ export class Travel {
   // true while a flat window has focus.
   update(dt, eye, { frame, space, session, allowed, hidden }) {
     this.stepFade(dt);
-    this.shown += dt;
-    this.group.visible = !hidden;
     this.beam.visible = false;
     const rays = session ? this.rays(frame, space, session) : [];
-    const trigger = [...session?.inputSources ?? []].find((s) => s.handedness === "right" && s.gamepad && !isHand(s))
-      ?.gamepad.buttons[0]?.pressed ?? false;
-    const pulled = trigger && !this.held;
-    this.held = trigger;
     const { pinching } = this.hands;
-    const began = this.began; // the hand that was pinching last time
-    this.began = pinching.size ? [...pinching][0] : null;
+    const down = new Set(pinching);
+    // Only the right trigger: the left one moves the viewer up and down.
+    for (const s of session?.inputSources ?? []) {
+      if (s.handedness === "right" && s.gamepad?.buttons[0]?.pressed && !isHand(s)) down.add("trigger");
+    }
+    const before = this.down;
+    this.down = down;
+    const pressed = [...down].some((what) => !before.has(what));
     if (!this.markers.length) return;
 
-    const near = new Map(); // marker -> how close something points to it
+    // The page has no trigger, so there the markers always show.
+    const usable = allowed && !hidden && pinching.size < 2; // both hands pinching opens the menu
+    const awake = usable && (!session || (this.quiet < STAY && this.since < AT_MOST));
+    this.quiet += dt;
+    this.since += dt;
+    if (!usable) this.quiet = Infinity;
+    else if (pressed) this.quiet = this.since = 0;
+
+    // Whatever calls the markers up doesn't also choose one, since they weren't on show yet.
     let aimed = null, go = null;
-    if (allowed && !hidden) for (const { side, hand, matrix, ray } of rays) {
+    if (awake) for (const { side, hand, matrix, ray } of rays) {
       const at = this.nearest(ray);
-      near.set(at.marker, Math.min(at.off, near.get(at.marker) ?? Infinity));
       if (at.off > HIT) continue;
       if (!aimed || at.off < aimed.off) aimed = { ...at, matrix };
-      if (!hand) { if (pulled) go = at.marker.to; continue; }
+      if (!hand) { if (down.has("trigger") && !before.has("trigger")) go = at.marker.to; continue; }
       // By hand it's the end of the pinch that chooses, because both hands pinching opens the menu.
       if (pinching.has(side)) {
         // A pinch that began elsewhere and was dragged onto a marker doesn't count.
-        if (began !== side && !this.pinch) this.pinch = { side, to: at.marker.to };
+        if (!before.has(side) && !this.pinch) this.pinch = { side, to: at.marker.to };
       } else if (this.pinch?.side === side && this.pinch.to === at.marker.to) go = at.marker.to;
     }
-    if (!allowed || hidden || pinching.size > 1) this.pinch = null;
-    else if (this.pinch && !pinching.has(this.pinch.side)) this.pinch = null;
+    if (!usable || (this.pinch && !pinching.has(this.pinch.side))) this.pinch = null;
 
+    const fade = Math.min(dt, 0.1) * (awake ? 5 : 2);
+    this.shown = hidden || (session && !allowed) ? 0 : Math.max(0, Math.min(1, this.shown + (awake ? fade : -fade)));
+    this.group.visible = this.shown > 0;
+    ringShader.uniforms.shown.value = this.shown;
     if (aimed) {
+      this.quiet = 0;
       this.beam.visible = true;
       aimed.matrix.decompose(this.beam.position, this.beam.quaternion, new THREE.Vector3());
       this.beam.scale.z = aimed.far;
@@ -339,10 +351,7 @@ export class Travel {
       spot.rotation.y = name.rotation.y = Math.atan2(eye.x - spot.position.x, eye.z - spot.position.z);
       setOpacity(spot, on ? 1 : SOFT);
       spot.scale.setScalar(on ? 1.4 : 1);
-      const wanted = on || !session || this.shown < NAMES_FOR || (near.get(marker) ?? Infinity) < HINT ? 1 : 0;
-      const step = Math.min(dt, 0.1) * 4;
-      setOpacity(name, opacityOf(name) + Math.max(-step, Math.min(step, wanted - opacityOf(name))));
-      name.visible = opacityOf(name) > 0;
+      setOpacity(name, this.shown);
     }
     if (go !== null) { this.pinch = null; this.onGo(go); }
   }
