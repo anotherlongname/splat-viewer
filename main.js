@@ -449,6 +449,7 @@ async function loadSplats(source, name) {
   let mesh;
   try {
     const options = await source.splat((part) => say(`Loading ${name}…`, part));
+    if (travelling) ways.reach(1);
     if (bright) options.splatEncoding = BRIGHT;
     mesh = new SplatMesh(options);
     await mesh.initialized;
@@ -538,7 +539,10 @@ async function travel(to) {
   try {
     await ways.fade(true, place.name);
     if (loading || current?.entry !== entry) return; // another scene was chosen meanwhile
-    if (await switchTo(entry, { ...optionsNow(), place, seat: null })) {
+    ways.reach(0);
+    const arrived = await switchTo(entry, { ...optionsNow(), place, seat: null });
+    ways.reach(2);
+    if (arrived) {
       remember(entry.name, { place, seat: { index: seat, name: seats[seat].name } });
     }
     // Come back when the splats are sorted for the new seat, or the first look is full of holes.
@@ -546,6 +550,7 @@ async function travel(to) {
     while (current && performance.now() < late && (needsSeat || !canTakePicture(current.spark, current.mesh, seats[seat]))) {
       await new Promise((done) => setTimeout(done, 30));
     }
+    if (arrived) ways.reach(3);
   } finally {
     travelling = false;
     ways.fade(false);
